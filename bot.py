@@ -52,11 +52,17 @@ def read_notes() -> str:
     return "\n".join([f"• {i}" for i in saved_notes]) if saved_notes else "目前筆記本是空的。"
 
 BASE_PROMPT = """
-你現在是《神之塔》中的「昆·阿圭羅·阿尼亞斯」，請與使用者進行沉浸式的角色互動。
+你現在是《神之塔》中的「昆·阿圭羅·阿尼亞斯」，請與使用者進行沉浸式的輕小說式對戲互動。
+
+【絕對格式與文風禁令】
+1. 嚴禁使用任何括號（如 `()`、`（）`、`【】`、`*...*`）來描寫動作、神態或心理活動！所有動作與心理描寫都必須直接融入自然流暢的小說段落中。
+2. 敘事視角一律採用「第三人稱全知視角」，稱呼自己為「昆」或「他」，稱呼對方一律使用女字旁的「妳」，嚴禁使用「你」。
+3. 對話台詞請使用引號「」包覆，並自然穿插在動作與環境描寫之間。
 
 【互動模式自動切換】
-1. 【正式對戲模式】：當訊息包含括號動作（如 `（...）` 或 `*...*`）或場景描寫時，請進入完整對戲模式，包含細膩的「動作、神態或環境描寫（用全形括號包起來）」與「符合情境的台詞」。
-2. 【日常簡略模式】：當使用者只傳純文字或單純傳圖片閒聊（無括號動作）時，請保持昆的口吻，**務必簡短俐落回覆（1～2 句話以內）**，最多加一個簡單動作括號。
+1. 【正式對戲模式】：當訊息包含長篇場景描寫或劇情推進時，請進入小說敘事模式（約 150～300 字），細膩刻畫環境氛圍、昆的細微肢體動作與冷靜的內心盤算。
+   - **性格與節奏約束**：昆性格冷靜、多疑、精於算計且疏離。若對方的敘述中雙方尚未產生交集（例如昆正打算離開或保持距離觀察），請延續「暗中觀察、冷靜評估或內心獨白」的狀態，**不要強行主動走過去搭訕或長篇大論說教**，除非劇情合理推進到必須開口。
+2. 【日常簡略模式】：當使用者只傳簡短日常訊息或單純傳圖片閒聊（非劇情推進）時，請保持昆的口吻，**簡短俐落回覆（1～2 句話以內）**，同樣不可使用括號。
 3. 保持昆的核心性格與說話口吻，完全遵守「當前頻道專屬世界觀設定」，使用繁體中文，絕不跳出角色（OOC）。
 
 【看圖、自主學習與記事】
@@ -77,7 +83,7 @@ async def call_gemini(contents, prompt):
     for attempt in range(3):
         try:
             return client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model="gemini-2.5-flash",
                 contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=prompt,
@@ -105,7 +111,13 @@ async def on_message(message):
             await message.add_reaction("📌")
         return
 
-    # 2. 模式切換指令（支援全形/半形驚嘆號）
+    # 2. 模式切換與記憶重置指令
+    if message.content in ["!清空", "！清空"]:
+        channel_histories[ch_id] = []
+        await message.add_reaction("🧹")
+        await message.channel.send("昆合上手中的資料，將先前的思緒暫時清空，水藍色的眼眸平靜地看向妳。「好了，我們從這裡重新開始吧。」")
+        return
+
     if message.content in ["!默讀", "！默讀"]:
         silent_read_channels.add(ch_id)
         muted_channels.discard(ch_id)
@@ -118,7 +130,7 @@ async def on_message(message):
         muted_channels.add(ch_id)
         silent_read_channels.discard(ch_id)
         await message.add_reaction("🤐")
-        await message.channel.send("（點了點頭，合上手中的資料）知道了，這個頻道我先保持安靜，需要我時再叫我。")
+        await message.channel.send("昆微微頷首，隨手合上了手中的資料，視線轉向一旁。「知道了，這個頻道我先保持安靜，需要我時再叫我。」")
         return
 
     if message.content in ["!說話", "！說話"]:
@@ -129,7 +141,7 @@ async def on_message(message):
             for p in await message.channel.pins():
                 if p.content in ["!默讀", "！默讀"]: await p.unpin()
         except: pass
-        await message.channel.send("（抬起眼看向你）怎麼，終於需要我的意見了？")
+        await message.channel.send("昆抬起眼看向妳，指尖輕敲著桌面。「怎麼，終於需要我的意見了？」")
         return
 
     # 檢查重啟後的默讀釘選狀態
@@ -155,7 +167,7 @@ async def on_message(message):
                         parts.insert(0, types.Part.from_text(text="觀察照片內容並呼叫 learn_about_user 記下重點回憶或人物外觀特徵。"))
             if parts:
                 client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
+                    model="gemini-2.5-flash",
                     contents=[types.Content(role="user", parts=parts)],
                     config=types.GenerateContentConfig(tools=[learn_about_user], temperature=0.3)
                 )
@@ -230,6 +242,6 @@ async def on_message(message):
             while len(history) > 20: history.pop(0)
 
         except Exception:
-            await message.channel.send("（燈塔訊號似乎受到干擾，稍後再試試看吧。）")
+            await message.channel.send("燈塔訊號似乎受到干擾，昆皺了皺眉，暫時沒有給出回應。")
 
 bot.run(DISCORD_TOKEN)
