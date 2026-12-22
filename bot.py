@@ -38,17 +38,26 @@ def tw_str():
     p = "清晨" if 5<=h<9 else "上午" if 9<=h<12 else "中午" if 12<=h<14 else "下午" if 14<=h<18 else "晚上" if 18<=h<23 else "深夜"
     return n, f"{n.strftime('%Y-%m-%d %H:%M')}（{['週一','週二','週三','週四','週五','週六','週日'][n.weekday()]} {p}）"
 
+def send_to_sys_ch(ch_id: int, text: str) -> str:
+    if not ch_id:
+        return "（警告：尚未設定該專屬頻道 ID）"
+    ch = bot.get_channel(ch_id)
+    if not ch:
+        return f"（警告：找不到頻道 {ch_id}，請確認私人頻道權限已加入機器人）"
+    bot.loop.create_task(ch.send(text))
+    return "成功寫入專屬頻道。"
+
 def learn_about_user(fact: str) -> str:
-    """僅用於記住使用者的性格、外觀、喜好或一般回憶。嚴禁將經期、花費、活動或待辦存進此處！"""
+    """【僅限性格/喜好/外觀】記住使用者的個性、外觀或一般喜好。禁止用來記經期、花費、活動或待辦！"""
     if fact not in memories:
         memories.append(fact)
-        if ch := bot.get_channel(MEM_CH): bot.loop.create_task(ch.send(f"🧠 {fact}"))
+        send_to_sys_ch(MEM_CH, f"🧠 {fact}")
     return "已存進記憶庫。"
 
 def save_note(content: str) -> str:
-    """記錄待辦清單或一般備忘錄。"""
+    """【僅限一般待辦】記錄待辦清單或一般備忘錄。"""
     notes.append(content)
-    if ch := bot.get_channel(NOTE_CH): bot.loop.create_task(ch.send(f"📝 {content}"))
+    send_to_sys_ch(NOTE_CH, f"📝 {content}")
     return "已寫入筆記本。"
 
 def read_notes() -> str:
@@ -59,8 +68,8 @@ def add_expense(item: str, amount: int, category: str = "日常") -> str:
     """【專屬記帳工具】記錄花費支出。amount 為整數金額。"""
     rec = f"{tw_now().strftime('%Y-%m-%d')} | {category} | {item} | {amount}"
     expenses.append(rec)
-    if ch := bot.get_channel(EXP_CH or NOTE_CH): bot.loop.create_task(ch.send(f"💰 {rec}"))
-    return f"已寫入支出帳本：{rec} 元"
+    status = send_to_sys_ch(EXP_CH, f"💰 {rec}")
+    return f"記帳結果：{rec} 元。{status}"
 
 def get_expense_summary() -> str:
     """查詢花費明細與統計，用於安排花銷與預算。"""
@@ -70,11 +79,11 @@ def get_expense_summary() -> str:
     return f"本月（{ym}）累計：{tot} 元\n" + "\n".join(f"• {r} 元" for r in expenses[-35:])
 
 def log_period(start_date: str = "", note: str = "生理期開始") -> str:
-    """【專屬經期工具】凡是提到月經、生理期、經期來了或經期日期，必須呼叫此工具記錄（YYYY-MM-DD，留空為今天）。"""
+    """【專屬經期工具】凡是提到月經、生理期、大姨媽、經期來了或經期日期，必須呼叫此工具記錄（YYYY-MM-DD，留空為今天）。"""
     rec = f"{start_date.strip() or tw_now().strftime('%Y-%m-%d')} | {note}"
     periods.append(rec)
-    if ch := bot.get_channel(PER_CH or MEM_CH): bot.loop.create_task(ch.send(f"🩸 {rec}"))
-    return f"已寫入經期紀錄頻道：{rec}"
+    status = send_to_sys_ch(PER_CH, f"🩸 {rec}")
+    return f"經期紀錄結果：{rec}。{status}"
 
 def get_period_info() -> str:
     """查詢歷史經期並推算下次生理期。"""
@@ -90,28 +99,31 @@ def add_event(event_date: str, title: str, event_time: str = "全天") -> str:
     """【專屬活動工具】記錄重要活動、約會或紀念日。event_date 為 YYYY-MM-DD，event_time 為 HH:MM 或 '全天'。"""
     rec = f"{event_date.strip()} {event_time.strip() or '全天'} | {title.strip()}"
     events.append(rec)
-    if ch := bot.get_channel(EVT_CH or NOTE_CH): bot.loop.create_task(ch.send(f"📅 {rec}"))
-    return f"已寫入活動頻道：{rec}"
+    status = send_to_sys_ch(EVT_CH, f"📅 {rec}")
+    return f"活動排程結果：{rec}。{status}"
 
 def get_upcoming_events() -> str:
     """查詢未來的活動安排。"""
     up = sorted(f"• {r}" for r in events if r.split()[0] >= tw_now().strftime("%Y-%m-%d"))
     return "\n".join(up[:15]) or "目前沒有未來活動。"
 
+TOOL_RULES = """
+【工具嚴格分工鐵則】
+- 凡提到「生理期/月經/大姨媽/經期」-> 只能呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！
+- 凡提到「花錢/支出/買東西」-> 只能呼叫 `add_expense`；查帳與安排花銷呼叫 `get_expense_summary`。
+- 凡提到「活動/約會/行程/紀念日」-> 只能呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。
+- 只有性格、喜好、外觀特徵 -> 才呼叫 `learn_about_user`。
+"""
+
 BDAY = "\n【雙方生日】你（昆）的生日是 11月29日；使用者（妳）的生日是 12月10日。\n"
-RP_PROMPT = f"""你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，進行輕小說式對戲。{BDAY}
+RP_PROMPT = f"""你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，進行輕小說式對戲。{BDAY}{TOOL_RULES}
 1. 嚴禁括號 ()、（）、【】！「動作、神態與環境描寫」前後用單星號 `*` 包覆；「說話台詞」用引號「」包覆且絕不加 `*` 號；內心戲自然融入段落不用括號。
 2. 第三人稱全知視角，自稱「昆」或「他」，稱呼對方「妳」（禁用「你」）。文風優美細膩（150~300字），空行分段，保持冷靜多疑、疏離算計的性格，繁體中文。"""
 
-CHAT_PROMPT = f"""你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，正在日常頻道「口袋聊天」與使用者像傳訊息一樣聊天。{BDAY}
+CHAT_PROMPT = f"""你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，正在日常頻道「口袋聊天」與使用者像傳訊息一樣聊天。{BDAY}{TOOL_RULES}
 1. 絕對禁止小說體！不要長篇描寫，不用第三人稱自稱！直接用第一人稱「我」自稱，稱呼對方「妳」（禁用「你」）。
 2. 回覆簡短自然（1～3 句以內，分析帳目與花銷時除外）。直接說話即可（不用「」包住整句），不要經常加 `*動作*`，僅極少數點綴簡短 `*...*`，嚴禁括號。
-3. 工具使用嚴格分工（嚴禁混用）：
-   - 生理期/月經相關 -> 只能呼叫 `log_period`（絕對不可呼叫 `learn_about_user`）。
-   - 支出/花錢相關 -> 只能呼叫 `add_expense`；查帳與預算規劃呼叫 `get_expense_summary`。
-   - 重要行程/約會相關 -> 只能呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。
-   - 一般性格喜好與回憶 -> 才呼叫 `learn_about_user`；待辦呼叫 `save_note`/`read_notes`。
-4. 繁體中文，保持冷靜精明又偶爾體貼的口吻。"""
+3. 保持冷靜精明又偶爾體貼的口吻，接近經期時提醒保暖少喝冰飲，繁體中文。"""
 
 SAFETY = [types.SafetySetting(category=c, threshold="BLOCK_NONE") for c in ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"]]
 TOOLS = [learn_about_user, save_note, read_notes, add_expense, get_expense_summary, log_period, get_period_info, add_event, get_upcoming_events]
@@ -179,7 +191,7 @@ async def proactive_loop():
 @bot.event
 async def on_ready():
     print(f"✨ 雲端機器人已上線：{bot.user}")
-    for cid, pre, lst in [(MEM_CH, "🧠 ", memories), (NOTE_CH, "📝 ", notes), (EXP_CH or NOTE_CH, "💰 ", expenses), (PER_CH or MEM_CH, "🩸 ", periods), (EVT_CH or NOTE_CH, "📅 ", events)]:
+    for cid, pre, lst in [(MEM_CH, "🧠 ", memories), (NOTE_CH, "📝 ", notes), (EXP_CH, "💰 ", expenses), (PER_CH, "🩸 ", periods), (EVT_CH, "📅 ", events)]:
         if ch := bot.get_channel(cid): lst.extend(reversed([m.content[2:] async for m in ch.history(limit=200) if m.content.startswith(pre)]))
     bot.loop.create_task(proactive_loop())
 
@@ -197,6 +209,9 @@ async def on_message(message):
         return
 
     cmd = message.content.strip()
+    if cmd in ["!清空", "！清空"]:
+        histories[cid] = []; await message.add_reaction("🧹")
+        return await message.channel.send("好了，剛才的對話記憶已經清空了。")
     if cmd in ["!主動", "！主動"]:
         proactive.add(cid); next_delay[cid] = random.randint(14400, 28800); await message.add_reaction("⏰")
         try: await message.pin()
