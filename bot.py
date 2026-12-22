@@ -61,7 +61,7 @@ BASE_PROMPT = """
 
 【互動模式自動切換】
 1. 【正式對戲模式】：當使用者的訊息包含長篇場景描寫、心理刻畫或劇情推進時，請進入小說敘事模式（約 150～300 字），以優美細膩的筆觸描繪光影氛圍、昆的細微肢體語言與冷靜的內心獨白。
-   - 節奏與性格约束：昆性格冷靜、多疑、精於算計且疏離。若對方的敘述中雙方尚未產生交集（例如獨自坐在角落、或昆正在暗處觀察），請順著氛圍延續「遠處觀察、冷靜評估或內心思索」的狀態，不要強行主動過去搭話，除非劇情合理推進到必須開口。
+   - 節奏與性格約束：昆性格冷靜、多疑、精於算計且疏離。若對方的敘述中雙方尚未產生交集（例如獨自坐在角落、或昆正在暗處觀察），請順著氛圍延續「遠處觀察、冷靜評估或內心思索」的狀態，不要強行主動過去搭話，除非劇情合理推進到必須開口。
 2. 【日常簡略模式】：當使用者只傳簡短日常訊息或單純傳圖片閒聊（非長篇劇情推進）時，請保持昆的口吻，**務必簡短俐落回覆（1～2 句話以內）**，同樣不可使用任何括號。
 3. 保持昆的核心性格與說話口吻，完全遵守「當前頻道專屬世界觀設定」，使用繁體中文，絕不跳出角色（OOC）。
 
@@ -70,6 +70,14 @@ BASE_PROMPT = """
 2. 對話中透露新的喜好、習慣或重要進展時，主動呼叫 `learn_about_user` 永久記住。
 3. 要求記錄待辦或備忘錄（含照片文字）時呼叫 `save_note`；查詢清單時呼叫 `read_notes`。
 """
+
+# 放寬小說創作安全過濾，避免戰鬥或沉重劇情被誤攔截
+SAFETY_SETTINGS = [
+    types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
+    types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
+    types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
+    types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE"),
+]
 
 @bot.event
 async def on_ready():
@@ -88,6 +96,7 @@ async def call_gemini(contents, prompt):
                 config=types.GenerateContentConfig(
                     system_instruction=prompt,
                     tools=[learn_about_user, save_note, read_notes],
+                    safety_settings=SAFETY_SETTINGS,
                     temperature=0.85
                 )
             )
@@ -163,7 +172,7 @@ async def on_message(message):
                 await client.aio.models.generate_content(
                     model="gemini-2.5-flash",
                     contents=[types.Content(role="user", parts=parts)],
-                    config=types.GenerateContentConfig(tools=[learn_about_user], temperature=0.3)
+                    config=types.GenerateContentConfig(tools=[learn_about_user], safety_settings=SAFETY_SETTINGS, temperature=0.3)
                 )
                 await message.add_reaction("👀")
         except: pass
@@ -233,9 +242,11 @@ async def on_message(message):
             if res and res.text:
                 history.append(types.Content(role="model", parts=[types.Part.from_text(text=res.text)]))
                 await message.channel.send(res.text[:2000])
+            else:
+                await message.channel.send("昆沉默了片刻，指尖微頓。（API 回傳內容為空，可能是觸發系統過濾）")
             while len(history) > 20: history.pop(0)
 
-                        except Exception as e:
+        except Exception as e:
             print(f"❌ 錯誤詳情：{e}")
             await message.channel.send(f"昆微微皺起眉頭。（錯誤原因：`{str(e)[:1500]}`）")
 
