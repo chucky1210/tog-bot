@@ -65,6 +65,16 @@ async def learn_about_user(fact: str) -> str:
         await send_to_sys_ch(MEM_CH, f"🧠 {fact}")
     return "已存進記憶庫。"
 
+async def update_memory(old_keyword: str, new_fact: str) -> str:
+    """【糾正舊記憶】當使用者糾正之前的認知（如喜好、習慣、稱呼或事實）時呼叫此工具，會刪除包含 old_keyword 的舊記憶並寫入 new_fact。"""
+    global memories
+    removed = [m for m in memories if old_keyword in m]
+    memories = [m for m in memories if old_keyword not in m]
+    if new_fact not in memories:
+        memories.append(new_fact)
+    await send_to_sys_ch(MEM_CH, f"🔄 修正記憶（移除：{removed or old_keyword}）-> 🧠 {new_fact}")
+    return f"已修正記憶為：{new_fact}"
+
 async def save_note(content: str) -> str:
     """【僅限一般待辦】記錄待辦清單或一般備忘錄。"""
     notes.append(content)
@@ -124,10 +134,36 @@ def get_upcoming_events() -> str:
     up = sorted(f"• {r}" for r in events if r.split()[0] >= tw_now().strftime("%Y-%m-%d"))
     return "\n".join(up[:15]) or "目前沒有未來活動。"
 
-TOOL_MAP = {"learn_about_user": learn_about_user, "save_note": save_note, "read_notes": read_notes, "add_expense": add_expense, "get_expense_summary": get_expense_summary, "log_period": log_period, "get_period_info": get_period_info, "add_event": add_event, "get_upcoming_events": get_upcoming_events}
+async def undo_last_record(record_type: str) -> str:
+    """【撤銷錯誤紀錄】當使用者說記錯了要刪除上一筆時呼叫。record_type 只能是 'expense'(記帳)、'event'(活動)、'period'(經期) 或 'note'(備忘錄)。"""
+    mapping = {"expense": (expenses, EXP_CH), "event": (events, EVT_CH), "period": (periods, PER_CH), "note": (notes, NOTE_CH)}
+    if record_type not in mapping:
+        return "未知的紀錄類型。"
+    target_list, ch_id = mapping[record_type]
+    if not target_list:
+        return "目前沒有可撤銷的紀錄。"
+    removed = target_list.pop()
+    await send_to_sys_ch(ch_id, f"❌ 已撤銷錯誤紀錄：{removed}")
+    return f"已成功撤銷上一筆紀錄：{removed}"
+
+TOOL_MAP = {
+    "learn_about_user": learn_about_user,
+    "update_memory": update_memory,
+    "save_note": save_note,
+    "read_notes": read_notes,
+    "add_expense": add_expense,
+    "get_expense_summary": get_expense_summary,
+    "log_period": log_period,
+    "get_period_info": get_period_info,
+    "add_event": add_event,
+    "get_upcoming_events": get_upcoming_events,
+    "undo_last_record": undo_last_record
+}
 TOOLS = list(TOOL_MAP.values())
 TOOL_RULES = """
 【工具嚴格分工鐵則】
+- 當使用者糾正你的記憶或認知（例如「不對、其實我是...」）-> 必須呼叫 `update_memory` 覆蓋舊記憶！
+- 當使用者說剛才的記帳、活動、經期或備忘錄記錯了 -> 必須呼叫 `undo_last_record` 撤銷上一筆，若有提供正確內容再重新新增！
 - 凡提到「生理期/月經/大姨媽/經期」-> 必須呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！
 - 凡提到「花錢/支出/買東西」-> 必須呼叫 `add_expense`；查帳與安排花銷呼叫 `get_expense_summary`。
 - 凡提到「活動/約會/行程/紀念日」-> 必須呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。
@@ -203,24 +239,3 @@ async def proactive_loop():
         now, ts = tw_str()
         if now.hour < 8 or (now.hour == 23 and now.minute >= 30):
             continue
-        td, tmr = now.date(), now.date() + timedelta(days=1)
-        if now.hour >= 9:
-            if (td.month, td.day) == (12, 10) and f"ub_{td.year}" not in reminded:
-                reminded.add(f"ub_{td.year}")
-                await send_proactive(f"{CHAT_PROMPT}\n時間：{ts}\n任務：今天12/10是妳生日，簡短日常祝她生日快樂。", "祝生日快樂")
-            if (td.month, td.day) == (11, 29) and f"kb_{td.year}" not in reminded:
-                reminded.add(f"kb_{td.year}")
-                await send_proactive(f"{CHAT_PROMPT}\n時間：{ts}\n任務：今天11/29是你（昆）生日，簡短日常找她並微微暗示。", "主動傳訊")
-        for rec in events:
-            try:
-                left, title = [x.strip() for x in rec.split("|", 1)]; ps = left.split()
-                ed, et = datetime.strptime(ps[0], "%Y-%m-%d").date(), ps[1] if len(ps)>1 else "全天"
-                rsn, key = None, None
-                if ed == tmr and now.hour >= 9 and f"{rec}_1d" not in reminded:
-                    key, rsn = f"{rec}_1d", f"明天（{ed} {et}）有「{title}」，提前提醒她。"
-                elif ed == td:
-                    if et == "全天" and now.hour >= 8 and f"{rec}_td" not in reminded:
-                        key, rsn = f"{rec}_td", f"今天有全天活動「{title}」，提醒她。"
-                    elif et != "全天":
-                        eh, em = map(int, et.split(":"))
-                        diff = (now.replace(hour=eh, minute=em, second=0) - now).total_seconds()/60
