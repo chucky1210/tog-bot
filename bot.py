@@ -332,8 +332,9 @@ async def on_message(message):
                 c_parts.insert(0, types.Part.from_text(text="傳送了一張圖片給你看"))
 
             today_str = tw_now().strftime("%Y-%m-%d")
+            is_period_msg = any(k in cmd for k in ["生理期", "月經", "經期", "大姨媽", "那個來"])
             force_hints = []
-            if any(k in cmd for k in ["生理期", "月經", "經期", "大姨媽", "那個來"]):
+            if is_period_msg:
                 force_hints.append(f"【系統強制指令：今天是 {today_str}，必須立刻呼叫 `log_period` 寫入經期紀錄！】")
             if any(k in cmd for k in ["花了", "花掉", "買了", "元", "塊", "記帳", "支出"]):
                 force_hints.append(f"【系統強制指令：今天是 {today_str}，若為消費支出必須立刻呼叫 `add_expense` 記帳！】")
@@ -351,11 +352,18 @@ async def on_message(message):
                 w_ctx = "\n".join(f"- {w}" for w in wl) or "（依循《神之塔》原作世界觀）"
                 prompt = f"{RP_PROMPT}\n\n【時間】{ts}\n【世界觀】\n{w_ctx}\n【記憶】\n{m_ctx}"
 
+            before_count = len(periods)
             res = await call_gemini(hist + [types.Content(role="user", parts=c_parts)], prompt)
+
+            sys_notice = ""
+            if is_period_msg and len(periods) == before_count:
+                status = await log_period(today_str, cmd[:30])
+                sys_notice = f"\n`[系統備註：{status}]`"
+
             hist.append(types.Content(role="user", parts=h_parts))
             if res and res.text:
                 hist.append(types.Content(role="model", parts=[types.Part.from_text(text=res.text)]))
-                await message.channel.send(res.text[:2000])
+                await message.channel.send((res.text + sys_notice)[:2000])
             while len(hist) > 20:
                 hist.pop(0)
         except Exception as e:
