@@ -91,7 +91,7 @@ async def call_gemini(contents, prompt):
     for attempt in range(3):
         try:
             return await client.aio.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=prompt,
@@ -170,7 +170,7 @@ async def on_message(message):
                         parts.insert(0, types.Part.from_text(text="觀察照片內容並呼叫 learn_about_user 記下重點回憶或人物外觀特徵。"))
             if parts:
                 await client.aio.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                     contents=[types.Content(role="user", parts=parts)],
                     config=types.GenerateContentConfig(tools=[learn_about_user], safety_settings=SAFETY_SETTINGS, temperature=0.3)
                 )
