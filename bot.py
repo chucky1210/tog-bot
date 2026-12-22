@@ -147,7 +147,6 @@ async def undo_last_record(record_type: str) -> str:
     removed = target_list.pop()
     await send_to_sys_ch(ch_id, f"❌ 已撤銷錯誤紀錄：{removed}")
     return f"已成功撤銷上一筆紀錄：{removed}"
-
 TOOL_MAP = {"learn_about_user": learn_about_user, "update_memory": update_memory, "save_note": save_note, "read_notes": read_notes, "add_expense": add_expense, "get_expense_summary": get_expense_summary, "log_period": log_period, "get_period_info": get_period_info, "add_event": add_event, "get_upcoming_events": get_upcoming_events, "undo_last_record": undo_last_record}
 TOOLS = list(TOOL_MAP.values())
 TOOL_RULES = "\n【工具嚴格分工鐵則】\n- 當使用者糾正你的記憶或認知（例如「不對、其實我是...」）-> 必須呼叫 `update_memory` 覆蓋舊記憶！\n- 當使用者說剛才的記帳、活動、經期或備忘錄記錯了 -> 必須呼叫 `undo_last_record` 撤銷上一筆，若有提供正確內容再重新新增！\n- 凡提到「生理期/月經/大姨媽/經期」-> 必須呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！\n- 凡提到「花錢/支出/買東西」-> 必須呼叫 `add_expense`；查帳與安排花銷呼叫 `get_expense_summary`。\n- 凡提到「活動/約會/行程/紀念日」-> 必須呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。\n- 只有性格、喜好、外觀特徵 -> 才呼叫 `learn_about_user`。\n"
@@ -212,3 +211,202 @@ async def proactive_loop():
     while not bot.is_closed():
         await asyncio.sleep(600)
         now, ts = tw_str()
+        if now.hour < 8 or (now.hour == 23 and now.minute >= 30):
+            continue
+        td, tmr = now.date(), now.date() + timedelta(days=1)
+        if now.hour >= 9:
+            if (td.month, td.day) == (12, 10) and f"ub_{td.year}" not in reminded:
+                reminded.add(f"ub_{td.year}"); await send_proactive(f"{CHAT_PROMPT}\n時間：{ts}\n任務：今天12/10是妳生日，簡短日常祝她生日快樂。", "祝生日快樂")
+            if (td.month, td.day) == (11, 29) and f"kb_{td.year}" not in reminded:
+                reminded.add(f"kb_{td.year}"); await send_proactive(f"{CHAT_PROMPT}\n時間：{ts}\n任務：今天11/29是你（昆）生日，簡短日常找她並微微暗示。", "主動傳訊")
+        for rec in events:
+            try:
+                split_rec = [x.strip() for x in rec.split("|", 1)]
+                left, title = split_rec.pop(0), split_rec.pop(0)
+                ps = left.split()
+                ed = datetime.strptime(ps.pop(0), "%Y-%m-%d").date()
+                et = ps.pop(0) if ps else "全天"
+                rsn, key = None, None
+                if ed == tmr and now.hour >= 9 and f"{rec}_1d" not in reminded:
+                    key, rsn = f"{rec}_1d", f"明天（{ed} {et}）有「{title}」，提前提醒她。"
+                elif ed == td:
+                    if et == "全天" and now.hour >= 8 and f"{rec}_td" not in reminded:
+                        key, rsn = f"{rec}_td", f"今天有全天活動「{title}」，提醒她。"
+                    elif et != "全天":
+                        tp = et.split(":")
+                        eh, em = int(tp.pop(0)), int(tp.pop(0))
+                        diff = (now.replace(hour=eh, minute=em, second=0) - now).total_seconds() / 60
+                        if 0 <= diff <= 120 and f"{rec}_sn" not in reminded:
+                            key, rsn = f"{rec}_sn", f"距離今天 {et}「{title}」只剩約 {int(diff)} 分鐘，立刻提醒她。"
+                if rsn and key:
+                    reminded.add(key); await send_proactive(f"{CHAT_PROMPT}\n時間：{ts}\n提醒：{rsn}", "提醒活動")
+            except:
+                pass
+        nu = datetime.now(timezone.utc)
+        for cid in list(proactive):
+            if cid in muted or cid in silent:
+                continue
+            if (nu - last_act.get(cid, nu)).total_seconds() >= next_delay.setdefault(cid, random.randint(14400, 28800)):
+                try:
+                    await send_proactive(f"{CHAT_PROMPT}\n時間：{ts}\n經期：{get_period_info()}\n活動：\n{get_upcoming_events()}\n記憶：\n" + "\n".join(memories) + "\n任務：用1~2句日常訊息主動開啟話題。", "主動日常問候")
+                    last_act[cid] = nu; next_delay[cid] = random.randint(18000, 32400)
+                except:
+                    pass
+@bot.event
+async def on_ready():
+    global bg_task_started
+    print(f"✨ 雲端機器人已上線：{bot.user}")
+    if not bg_task_started:
+        bg_task_started = True
+        sys_list = ((MEM_CH, "🧠", memories), (NOTE_CH, "📝", notes), (EXP_CH, "💰", expenses), (PER_CH, "🩸", periods), (EVT_CH, "📅", events))
+        for cid, pre, lst in sys_list:
+            if cid:
+                try:
+                    ch = bot.get_channel(cid) or await bot.fetch_channel(cid)
+                    msgs = [m.content.split(" ", 1).pop(1) async for m in ch.history(limit=200) if m.content.startswith(pre) and " " in m.content]
+                    lst.extend(reversed(msgs))
+                except Exception as e:
+                    print(f"⚠️ 讀取頻道 {cid} 失敗：{e}")
+        bot.loop.create_task(proactive_loop())
+
+@bot.event
+async def on_message(message):
+    sys_chs = {NOTE_CH, MEM_CH, EXP_CH, PER_CH, EVT_CH} - {0}
+    if message.author == bot.user or message.channel.id in sys_chs:
+        return
+    cid = message.channel.id
+    cname = getattr(message.channel, "name", "")
+    is_pocket = "口袋聊天" in cname
+    if is_pocket:
+        proactive.add(cid)
+    last_act[cid] = datetime.now(timezone.utc)
+    if isinstance(message.channel, discord.Thread) and "設定" in cname:
+        if message.content.strip():
+            worlds.setdefault(message.channel.parent_id, list()).append(message.content.strip())
+            await message.add_reaction("📌")
+        return
+    cmd = message.content.strip()
+    if cmd in ("!清空", "！清空", "!清掃", "！清掃"):
+        histories[cid] = list(); await message.add_reaction("🧹")
+        return await message.channel.send("好了，剛才的對話記憶已經清空了。")
+    if cmd in ("!主動", "！主動"):
+        proactive.add(cid); next_delay[cid] = random.randint(14400, 28800); await message.add_reaction("⏰")
+        try: await message.pin()
+        except: pass
+        return await message.channel.send("知道了，有空的時候我會自己留意時間找妳的。")
+    if cmd in ("!取消主動", "！取消主動"):
+        proactive.discard(cid); await message.add_reaction("🔕")
+        return await message.channel.send("行，那我就不主動打擾妳了。")
+    if cmd in ("!默讀", "！默讀"):
+        silent.add(cid); muted.discard(cid); await message.add_reaction("👀")
+        try: await message.pin()
+        except: pass
+        return
+    if cmd in ("!安靜", "！安靜"):
+        muted.add(cid); silent.discard(cid); await message.add_reaction("🤐")
+        return await message.channel.send("知道了，這個頻道我先保持安靜，有事再叫我。" if is_pocket else "*昆微不可察地點了點頭，合上手中的資料。*\n「知道了，這個頻道我先保持安靜，需要我時再叫我。」")
+    if cmd in ("!說話", "！說話"):
+        muted.discard(cid); silent.discard(cid); await message.add_reaction("💬")
+        return await message.channel.send("怎麼，終於需要我的意見了？" if is_pocket else "*昆抬起寶藍色的眼眸看向妳，指尖輕敲著桌面。*\n「怎麼，終於需要我的意見了？」")
+    if cid not in silent and cid not in worlds:
+        try:
+            pins = [p async for p in message.channel.pins()]
+            if any(p.content.strip() in ("!默讀", "！默讀") for p in pins):
+                silent.add(cid)
+        except:
+            pass
+    if cid in muted and bot.user not in message.mentions:
+        return
+    if cid in silent:
+        try:
+            parts = [types.Part.from_text(text=f"提煉重點並呼叫 learn_about_user 記住：{cmd}")] if cmd else list()
+            for att in message.attachments:
+                if att.content_type and att.content_type.startswith("image/"):
+                    parts.append(types.Part.from_bytes(data=await att.read(), mime_type=att.content_type))
+            if parts:
+                await call_gemini([types.Content(role="user", parts=parts)], "提煉重點並呼叫 learn_about_user 記住。")
+                await message.add_reaction("👀")
+        except:
+            pass
+        return
+    if cmd.startswith(("!設定 ", "!設定\n", "！設定 ", "！設定\n", "!追加 ", "!追加\n", "！追加 ", "！追加\n")):
+        if "設定" in cmd[:4]:
+            worlds[cid] = [cmd[4:].strip()]
+        else:
+            worlds.setdefault(cid, list()).append(cmd[4:].strip())
+        await message.add_reaction("📌")
+        try: await message.pin()
+        except: pass
+        return
+    if cid not in worlds:
+        worlds[cid] = list()
+        try:
+            pins = [p async for p in message.channel.pins()]
+            for p in reversed(pins):
+                if p.content.startswith(("!設定 ", "!設定\n", "！設定 ", "！設定\n", "!追加 ", "!追加\n", "！追加 ", "！追加\n")):
+                    worlds[cid].append(p.content[4:].strip())
+        except:
+            pass
+    is_redo = False
+    if cmd.startswith(("!修正", "！修正", "!重說", "！重說")):
+        hist = histories.get(cid, list())
+        if len(hist) >= 2 and hist[-1].role == "model":
+            hist.pop()
+        fix_note = cmd[3:].strip()
+        cmd = f"（系統重新生成指令：請重新回覆剛才的對話，並特別注意修正：{fix_note or '換個更貼合人設的說法'}）"
+        is_redo = True
+    async with message.channel.typing():
+        try:
+            hist = histories.setdefault(cid, list())
+            c_parts = [types.Part.from_text(text=cmd)] if cmd else list()
+            h_parts = [types.Part.from_text(text=cmd)] if cmd else list()
+            for att in message.attachments:
+                if att.content_type and att.content_type.startswith("image/"):
+                    c_parts.append(types.Part.from_bytes(data=await att.read(), mime_type=att.content_type))
+                    h_parts.append(types.Part.from_text(text="[圖片]"))
+            if not c_parts:
+                return
+            if not cmd:
+                c_parts.insert(0, types.Part.from_text(text="傳送了一張圖片給你看"))
+            today_str = tw_now().strftime("%Y-%m-%d")
+            is_period_msg = any(k in cmd for k in ("生理期", "月經", "經期", "大姨媽", "那個來"))
+            force_hints = list()
+            if any(k in cmd for k in ("不對", "不是這樣", "記錯", "搞錯", "其實我", "糾正", "忘掉")):
+                force_hints.append("【系統強制指令：使用者正在糾正你！若是個人資訊認知錯誤請呼叫 `update_memory` 覆蓋舊記憶；若是記帳或行程記錯請呼叫 `undo_last_record`！】")
+            if is_period_msg:
+                force_hints.append(f"【系統強制指令：今天是 {today_str}，必須立刻呼叫 `log_period` 寫入經期紀錄！】")
+            if any(k in cmd for k in ("花了", "花掉", "買了", "元", "塊", "記帳", "支出")):
+                force_hints.append(f"【系統強制指令：今天是 {today_str}，若為消費支出必須立刻呼叫 `add_expense` 記帳！】")
+            if any(k in cmd for k in ("行程", "活動", "約會", "紀念日", "點要", "要去", "記得提醒")):
+                force_hints.append(f"【系統強制指令：今天是 {today_str}，若為新活動必須立刻呼叫 `add_event` 排程！】")
+            if force_hints:
+                c_parts.append(types.Part.from_text(text="\n" + "\n".join(force_hints)))
+            _, ts = tw_str()
+            m_ctx = "\n".join(f"- {m}" for m in memories) or "（無）"
+            if is_pocket:
+                prompt = f"{CHAT_PROMPT}\n\n【時間】{ts}\n【經期】\n{get_period_info()}\n【活動】\n{get_upcoming_events()}\n【記憶】\n{m_ctx}"
+            else:
+                wl = worlds.get(cid) or (worlds.get(message.channel.parent_id, list()) if isinstance(message.channel, discord.Thread) else list())
+                w_ctx = "\n".join(f"- {w}" for w in wl) or "（依循《神之塔》原作世界觀）"
+                prompt = f"{RP_PROMPT}\n\n【時間】{ts}\n【世界觀】\n{w_ctx}\n【記憶】\n{m_ctx}"
+            before_count = len(periods)
+            res = await call_gemini(hist + [types.Content(role="user", parts=c_parts)], prompt)
+            sys_notice = ""
+            if is_period_msg and len(periods) == before_count:
+                status = await log_period(today_str, cmd[:30])
+                sys_notice = f"\n`[系統備註：{status}]`"
+            reply_text = (res.text or "").strip() if res else ""
+            if not reply_text and sys_notice:
+                reply_text = "記下了。"
+            if reply_text:
+                if not is_redo:
+                    hist.append(types.Content(role="user", parts=h_parts))
+                hist.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
+                await message.channel.send((reply_text + sys_notice)[:2000])
+            while len(hist) > 20:
+                hist.pop(0)
+        except Exception as e:
+            print(f"❌ 錯誤：{e}")
+            await message.channel.send(f"系統出了一點狀況。（`{str(e)[:200]}`）")
+
+bot.run(DISCORD_TOKEN)
