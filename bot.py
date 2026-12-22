@@ -191,7 +191,8 @@ async def proactive_loop():
     for g in bot.guilds:
         for ch in g.text_channels:
             try:
-                if "口袋聊天" in ch.name or any(p.content.strip() in ["!主動", "！主動"] for p in await ch.pins()):
+                pins = [p async for p in ch.pins()]
+                if "口袋聊天" in ch.name or any(p.content.strip() in ["!主動", "！主動"] for p in pins):
                     proactive.add(ch.id)
                     last_act.setdefault(ch.id, datetime.now(timezone.utc))
                     next_delay[ch.id] = random.randint(14400, 28800)
