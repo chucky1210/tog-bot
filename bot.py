@@ -83,7 +83,8 @@ async def on_ready():
 async def call_gemini(contents, prompt):
     for attempt in range(3):
         try:
-            return client.models.generate_content(
+            # 修正：使用 client.aio 進行非同步呼叫，避免卡住 Discord 連線
+            return await client.aio.models.generate_content(
                 model="gemini-2.5-flash",
                 contents=contents,
                 config=types.GenerateContentConfig(
@@ -93,7 +94,7 @@ async def call_gemini(contents, prompt):
                 )
             )
         except Exception as e:
-            if "503" in str(e) and attempt < 2:
+            if ("503" in str(e) or "429" in str(e)) and attempt < 2:
                 await asyncio.sleep(2)
             else:
                 raise e
@@ -176,7 +177,11 @@ async def on_message(message):
     if ch_id in muted_channels:
         if msg_text:
             history = channel_histories.setdefault(ch_id, [])
-            history.append(types.Content(role="user", parts=[types.Part.from_text(text=msg_text)]))
+            # 修正：若上一則也是 user，直接合併避免連續 user 角色
+            if history and history[-1].role == "user":
+                history[-1].parts.append(types.Part.from_text(text=f"\n{msg_text}"))
+            else:
+                history.append(types.Content(role="user", parts=[types.Part.from_text(text=msg_text)]))
             while len(history) > 30:
                 history.pop(0)
         return
@@ -193,14 +198,15 @@ async def on_message(message):
                     if not msg_text:
                         parts.insert(0, types.Part.from_text(text="觀察照片內容並呼叫 learn_about_user 記下重點回憶或人物外觀特徵。"))
             if parts:
-                client.models.generate_content(
+                # 修正：改用非同步 client.aio
+                await client.aio.models.generate_content(
                     model="gemini-2.5-flash",
                     contents=[types.Content(role="user", parts=parts)],
                     config=types.GenerateContentConfig(tools=[learn_about_user], temperature=0.3)
                 )
                 await message.add_reaction("👀")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"默讀模式錯誤：{e}")
         return
 
     # 6. 單行世界觀指令
@@ -237,7 +243,7 @@ async def on_message(message):
                     msgs = [m.content.strip() async for m in th.history(limit=50) if m.author != bot.user and m.content.strip()]
                     channel_worlds[ch_id].extend(reversed(msgs))
 
-    # 7. 正常對話與看圖
+    # 7. 正常對話與看圖（補全後半段邏輯）
     async with message.channel.typing():
         try:
             history = channel_histories.setdefault(ch_id, [])
@@ -265,3 +271,42 @@ async def on_message(message):
 
             world_ctx = "\n".join([f"- {w}" for w in world_list]) if world_list else "（預設依循《神之塔》原作世界觀）"
             mem_ctx = "\n".join([f"- {m}" for m in learned_memories]) if learned_memories else "（尚無額外個人記憶）"
+
+            full_prompt = f"{BASE_PROMPT}\n\n【當前頻道專屬世界觀設定】\n{world_ctx}\n\n【已記住的使用者資訊】\n{mem_ctx}"
+
+            # 組合歷史紀錄與當前訊息
+            request_contents = list(history)
+            if request_contents and request_contents[-1].role == "user":
+                # 若剛從「!安靜」切換為「!接戲」，將提示詞合併進最後一則 user 訊息
+                merged_parts = list(request_contents[-1].parts) + curr_parts
+                request_contents[-1] = types.Content(role="user", parts=merged_parts)
+            else:
+                request_contents.append(types.Content(role="user", parts=curr_parts))
+
+            response = await call_gemini(request_contents, full_prompt)
+            reply_text = response.text.strip() if response.text else ""
+
+            if reply_text:
+                # 寫入歷史紀錄（圖片僅存文字佔位符以節省記憶體）
+                if history and history[-1].role == "user":
+                    history[-1].parts.extend(hist_parts)
+                else:
+                    history.append(types.Content(role="user", parts=hist_parts))
+                history.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
+
+                while len(history) > 30:
+                    history.pop(0)
+
+                # Discord 訊息長度上限 2000 字，自動分段發送
+                for i in range(0, len(reply_text), 1900):
+                    await message.channel.send(reply_text[i:i+1900])
+
+        except Exception as e:
+            print(f"❌ 對話處理錯誤：{e}")
+            await message.channel.send("昆微微皺起眉頭，按了按太陽穴。「……訊號似乎有些干擾，剛才的話再說一次吧。」")
+
+if __name__ == "__main__":
+    if not DISCORD_TOKEN:
+        print("❌ 錯誤：找不到 DISCORD_TOKEN 環境變數！")
+    else:
+        bot.run(DISCORD_TOKEN)
