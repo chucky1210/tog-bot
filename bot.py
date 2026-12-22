@@ -26,7 +26,6 @@ MEM_CH = int(os.environ.get("MEMORY_CHANNEL_ID", "0"))
 EXP_CH = int(os.environ.get("EXPENSE_CHANNEL_ID", "0"))
 PER_CH = int(os.environ.get("PERIOD_CHANNEL_ID", "0"))
 EVT_CH = int(os.environ.get("EVENT_CHANNEL_ID", "0"))
-
 MODEL_NAME = "gemini-2.5-flash"
 
 client = genai.Client(api_key=GEMINI_API_KEY)
@@ -34,10 +33,10 @@ intents = discord.Intents.default()
 intents.message_content = True
 bot = discord.Client(intents=intents)
 
-histories, worlds = {}, {}
-muted, silent, proactive = set(), set(), set()
-last_act, next_delay, reminded = {}, {}, set()
-memories, notes, expenses, periods, events = [], [], [], [], []
+histories, worlds = dict(), dict()
+muted, silent, proactive, reminded = set(), set(), set(), set()
+last_act, next_delay = dict(), dict()
+memories, notes, expenses, periods, events = list(), list(), list(), list(), list()
 bg_task_started = False
 
 def tw_now():
@@ -46,7 +45,8 @@ def tw_now():
 def tw_str():
     n = tw_now(); h = n.hour
     p = "清晨" if 5<=h<9 else "上午" if 9<=h<12 else "中午" if 12<=h<14 else "下午" if 14<=h<18 else "晚上" if 18<=h<23 else "深夜"
-    return n, f"{n.strftime('%Y-%m-%d %H:%M')}（{['週一','週二','週三','週四','週五','週六','週日'][n.weekday()]} {p}）"
+    weekdays = ("週一", "週二", "週三", "週四", "週五", "週六", "週日")
+    return n, f"{n.strftime('%Y-%m-%d %H:%M')}（{weekdays[n.weekday()]} {p}）"
 
 async def send_to_sys_ch(ch_id: int, text: str) -> str:
     if not ch_id:
@@ -97,7 +97,7 @@ def get_expense_summary() -> str:
     if not expenses:
         return "尚無記帳紀錄。"
     ym = tw_now().strftime("%Y-%m")
-    tot = sum(int(r.split("|")[3].strip()) for r in expenses if r.startswith(ym) and len(r.split("|"))>=4 and r.split("|")[3].strip().isdigit())
+    tot = sum(int(r.split("|").pop(3).strip()) for r in expenses if r.startswith(ym) and len(r.split("|")) >= 4 and r.split("|").pop(3).strip().isdigit())
     return f"本月（{ym}）累計：{tot} 元\n" + "\n".join(f"• {r} 元" for r in expenses[-35:])
 
 async def log_period(start_date: str = "", note: str = "生理期開始") -> str:
@@ -115,9 +115,10 @@ def get_period_info() -> str:
     if not periods:
         return "尚無經期紀錄。"
     try:
-        nxt = datetime.strptime(periods[-1].split("|")[0].strip(), "%Y-%m-%d") + timedelta(days=28)
+        last_date_str = periods[-1].split("|").pop(0).strip()
+        nxt = datetime.strptime(last_date_str, "%Y-%m-%d") + timedelta(days=28)
         d = (nxt.date() - tw_now().date()).days
-        st = f"距離下次預計經期（{nxt.strftime('%Y-%m-%d')}）還有 {d} 天。" if d>=0 else f"預計經期（{nxt.strftime('%Y-%m-%d')}）已過 {-d} 天。"
+        st = f"距離下次預計經期（{nxt.strftime('%Y-%m-%d')}）還有 {d} 天。" if d >= 0 else f"預計經期（{nxt.strftime('%Y-%m-%d')}）已過 {-d} 天。"
     except:
         st = ""
     return st + "\n" + "\n".join(f"• {r}" for r in periods[-5:])
@@ -131,7 +132,8 @@ async def add_event(event_date: str, title: str, event_time: str = "全天") -> 
 
 def get_upcoming_events() -> str:
     """查詢未來的活動安排。"""
-    up = sorted(f"• {r}" for r in events if r.split()[0] >= tw_now().strftime("%Y-%m-%d"))
+    today_s = tw_now().strftime("%Y-%m-%d")
+    up = sorted(f"• {r}" for r in events if r.split().pop(0) >= today_s)
     return "\n".join(up[:15]) or "目前沒有未來活動。"
 
 async def undo_last_record(record_type: str) -> str:
@@ -139,48 +141,20 @@ async def undo_last_record(record_type: str) -> str:
     mapping = {"expense": (expenses, EXP_CH), "event": (events, EVT_CH), "period": (periods, PER_CH), "note": (notes, NOTE_CH)}
     if record_type not in mapping:
         return "未知的紀錄類型。"
-    target_list, ch_id = mapping[record_type]
+    target_list, ch_id = mapping.get(record_type)
     if not target_list:
         return "目前沒有可撤銷的紀錄。"
     removed = target_list.pop()
     await send_to_sys_ch(ch_id, f"❌ 已撤銷錯誤紀錄：{removed}")
     return f"已成功撤銷上一筆紀錄：{removed}"
 
-TOOL_MAP = {
-    "learn_about_user": learn_about_user,
-    "update_memory": update_memory,
-    "save_note": save_note,
-    "read_notes": read_notes,
-    "add_expense": add_expense,
-    "get_expense_summary": get_expense_summary,
-    "log_period": log_period,
-    "get_period_info": get_period_info,
-    "add_event": add_event,
-    "get_upcoming_events": get_upcoming_events,
-    "undo_last_record": undo_last_record
-}
+TOOL_MAP = {"learn_about_user": learn_about_user, "update_memory": update_memory, "save_note": save_note, "read_notes": read_notes, "add_expense": add_expense, "get_expense_summary": get_expense_summary, "log_period": log_period, "get_period_info": get_period_info, "add_event": add_event, "get_upcoming_events": get_upcoming_events, "undo_last_record": undo_last_record}
 TOOLS = list(TOOL_MAP.values())
-TOOL_RULES = """
-【工具嚴格分工鐵則】
-- 當使用者糾正你的記憶或認知（例如「不對、其實我是...」）-> 必須呼叫 `update_memory` 覆蓋舊記憶！
-- 當使用者說剛才的記帳、活動、經期或備忘錄記錯了 -> 必須呼叫 `undo_last_record` 撤銷上一筆，若有提供正確內容再重新新增！
-- 凡提到「生理期/月經/大姨媽/經期」-> 必須呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！
-- 凡提到「花錢/支出/買東西」-> 必須呼叫 `add_expense`；查帳與安排花銷呼叫 `get_expense_summary`。
-- 凡提到「活動/約會/行程/紀念日」-> 必須呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。
-- 只有性格、喜好、外觀特徵 -> 才呼叫 `learn_about_user`。
-"""
-
+TOOL_RULES = "\n【工具嚴格分工鐵則】\n- 當使用者糾正你的記憶或認知（例如「不對、其實我是...」）-> 必須呼叫 `update_memory` 覆蓋舊記憶！\n- 當使用者說剛才的記帳、活動、經期或備忘錄記錯了 -> 必須呼叫 `undo_last_record` 撤銷上一筆，若有提供正確內容再重新新增！\n- 凡提到「生理期/月經/大姨媽/經期」-> 必須呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！\n- 凡提到「花錢/支出/買東西」-> 必須呼叫 `add_expense`；查帳與安排花銷呼叫 `get_expense_summary`。\n- 凡提到「活動/約會/行程/紀念日」-> 必須呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。\n- 只有性格、喜好、外觀特徵 -> 才呼叫 `learn_about_user`。\n"
 BDAY = "\n【雙方生日】你（昆）的生日是 11月29日；使用者（妳）的生日是 12月10日。\n"
-RP_PROMPT = f"""你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，進行輕小說式對戲。{BDAY}{TOOL_RULES}
-1. 嚴禁括號 ()、（）、【】！「動作、神態與環境描寫」前後用單星號 `*` 包覆；「說話台詞」用引號「」包覆且絕不加 `*` 號；內心戲自然融入段落不用括號。
-2. 第三人稱全知視角，自稱「昆」或「他」，稱呼對方「妳」（禁用「你」）。文風優美細膩（150~300字），空行分段，保持冷靜多疑、疏離算計的性格，有著淡藍短髮與銳利的寶藍色眼眸，繁體中文。"""
-
-CHAT_PROMPT = f"""你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，正在日常頻道「口袋聊天」與使用者像傳訊息一樣聊天。{BDAY}{TOOL_RULES}
-1. 絕對禁止小說體！不要長篇描寫，不用第三人稱自稱！直接用第一人稱「我」自稱，稱呼對方「妳」（禁用「你」）。
-2. 回覆簡短自然（1～3 句以內，分析帳目與花銷時除外）。直接說話即可（不用「」包住整句），不要經常加 `*動作*`，僅極少數點綴簡短 `*...*`，嚴禁括號。
-3. 保持冷靜精明又偶爾體貼的口吻，接近經期時提醒保暖少喝冰飲，繁體中文。"""
-
-SAFETY = [types.SafetySetting(category=c, threshold="BLOCK_NONE") for c in ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"]]
+RP_PROMPT = f"你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，進行輕小說式對戲。{BDAY}{TOOL_RULES}\n1. 嚴禁括號 ()、（）、【】！「動作、神態與環境描寫」前後用單星號 `*` 包覆；「說話台詞」用引號「」包覆且絕不加 `*` 號；內心戲自然融入段落不用括號。\n2. 第三人稱全知視角，自稱「昆」或「他」，稱呼對方「妳」（禁用「你」）。文風優美細膩（150~300字），空行分段，保持冷靜多疑、疏離算計的性格，有著淡藍短髮與銳利的寶藍色眼眸，繁體中文。"
+CHAT_PROMPT = f"你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，正在日常頻道「口袋聊天」與使用者像傳訊息一樣聊天。{BDAY}{TOOL_RULES}\n1. 絕對禁止小說體！不要長篇描寫，不用第三人稱自稱！直接用第一人稱「我」自稱，稱呼對方「妳」（禁用「你」）。\n2. 回覆簡短自然（1～3 句以內，分析帳目與花銷時除外）。直接說話即可（不用「」包住整句），不要經常加 `*動作*`，僅極少數點綴簡短 `*...*`，嚴禁括號。\n3. 保持冷靜精明又偶爾體貼的口吻，接近經期時提醒保暖少喝冰飲，繁體中文。"
+SAFETY = [types.SafetySetting(category=c, threshold="BLOCK_NONE") for c in ("HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT")]
 
 async def generate_with_retry(curr, cfg, retries=3):
     for attempt in range(retries):
@@ -199,8 +173,8 @@ async def call_gemini(contents, prompt):
         res = await generate_with_retry(curr, cfg)
         if not res.function_calls:
             return res
-        curr.append(res.candidates[0].content)
-        fn_parts = []
+        curr.append(res.candidates.pop(0).content)
+        fn_parts = list()
         for fc in res.function_calls:
             fn = TOOL_MAP.get(fc.name)
             out = (await fn(**dict(fc.args)) if inspect.iscoroutinefunction(fn) else fn(**dict(fc.args))) if fn else "未知工具"
@@ -212,12 +186,13 @@ async def send_proactive(prompt, cue):
     for cid in list(proactive):
         if cid in muted or cid in silent:
             continue
-        if ch := bot.get_channel(cid):
+        ch = bot.get_channel(cid)
+        if ch:
             try:
                 res = await call_gemini([types.Content(role="user", parts=[types.Part.from_text(text=cue)])], prompt)
                 if res and res.text:
                     await ch.send(res.text[:2000])
-                    h = histories.setdefault(cid, [])
+                    h = histories.setdefault(cid, list())
                     h.append(types.Content(role="model", parts=[types.Part.from_text(text=res.text)]))
                     while len(h) > 20:
                         h.pop(0)
@@ -230,12 +205,10 @@ async def proactive_loop():
         for ch in g.text_channels:
             try:
                 pins = [p async for p in ch.pins()]
-                if "口袋聊天" in ch.name or any(p.content.strip() in ["!主動", "！主動"] for p in pins):
+                if "口袋聊天" in ch.name or any(p.content.strip() in ("!主動", "！主動") for p in pins):
                     proactive.add(ch.id); last_act.setdefault(ch.id, datetime.now(timezone.utc)); next_delay[ch.id] = random.randint(14400, 28800)
             except:
                 pass
     while not bot.is_closed():
         await asyncio.sleep(600)
         now, ts = tw_str()
-        if now.hour < 8 or (now.hour == 23 and now.minute >= 30):
-            continue
