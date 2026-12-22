@@ -39,13 +39,11 @@ def tw_str():
     return n, f"{n.strftime('%Y-%m-%d %H:%M')}（{['週一','週二','週三','週四','週五','週六','週日'][n.weekday()]} {p}）"
 
 def send_to_sys_ch(ch_id: int, text: str) -> str:
-    if not ch_id:
-        return "（警告：尚未設定該專屬頻道 ID）"
+    if not ch_id: return "（未設定頻道ID）"
     ch = bot.get_channel(ch_id)
-    if not ch:
-        return f"（警告：找不到頻道 {ch_id}，請確認私人頻道權限已加入機器人）"
+    if not ch: return f"（找不到頻道 {ch_id}，請檢查機器人權限）"
     bot.loop.create_task(ch.send(text))
-    return "成功寫入專屬頻道。"
+    return "已成功寫入頻道。"
 
 def learn_about_user(fact: str) -> str:
     """【僅限性格/喜好/外觀】記住使用者的個性、外觀或一般喜好。禁止用來記經期、花費、活動或待辦！"""
@@ -68,8 +66,8 @@ def add_expense(item: str, amount: int, category: str = "日常") -> str:
     """【專屬記帳工具】記錄花費支出。amount 為整數金額。"""
     rec = f"{tw_now().strftime('%Y-%m-%d')} | {category} | {item} | {amount}"
     expenses.append(rec)
-    status = send_to_sys_ch(EXP_CH, f"💰 {rec}")
-    return f"記帳結果：{rec} 元。{status}"
+    st = send_to_sys_ch(EXP_CH, f"💰 {rec}")
+    return f"記帳完成：{rec} 元。{st}"
 
 def get_expense_summary() -> str:
     """查詢花費明細與統計，用於安排花銷與預算。"""
@@ -79,11 +77,11 @@ def get_expense_summary() -> str:
     return f"本月（{ym}）累計：{tot} 元\n" + "\n".join(f"• {r} 元" for r in expenses[-35:])
 
 def log_period(start_date: str = "", note: str = "生理期開始") -> str:
-    """【專屬經期工具】凡是提到月經、生理期、大姨媽、經期來了或經期日期，必須呼叫此工具記錄（YYYY-MM-DD，留空為今天）。"""
+    """【專屬經期工具】記錄月經、生理期、經期日期（YYYY-MM-DD，留空為今天）。"""
     rec = f"{start_date.strip() or tw_now().strftime('%Y-%m-%d')} | {note}"
     periods.append(rec)
-    status = send_to_sys_ch(PER_CH, f"🩸 {rec}")
-    return f"經期紀錄結果：{rec}。{status}"
+    st = send_to_sys_ch(PER_CH, f"🩸 {rec}")
+    return f"經期紀錄完成：{rec}。{st}"
 
 def get_period_info() -> str:
     """查詢歷史經期並推算下次生理期。"""
@@ -99,8 +97,8 @@ def add_event(event_date: str, title: str, event_time: str = "全天") -> str:
     """【專屬活動工具】記錄重要活動、約會或紀念日。event_date 為 YYYY-MM-DD，event_time 為 HH:MM 或 '全天'。"""
     rec = f"{event_date.strip()} {event_time.strip() or '全天'} | {title.strip()}"
     events.append(rec)
-    status = send_to_sys_ch(EVT_CH, f"📅 {rec}")
-    return f"活動排程結果：{rec}。{status}"
+    st = send_to_sys_ch(EVT_CH, f"📅 {rec}")
+    return f"活動排程完成：{rec}。{st}"
 
 def get_upcoming_events() -> str:
     """查詢未來的活動安排。"""
@@ -109,9 +107,9 @@ def get_upcoming_events() -> str:
 
 TOOL_RULES = """
 【工具嚴格分工鐵則】
-- 凡提到「生理期/月經/大姨媽/經期」-> 只能呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！
-- 凡提到「花錢/支出/買東西」-> 只能呼叫 `add_expense`；查帳與安排花銷呼叫 `get_expense_summary`。
-- 凡提到「活動/約會/行程/紀念日」-> 只能呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。
+- 凡提到「生理期/月經/大姨媽/經期」-> 必須呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！
+- 凡提到「花錢/支出/買東西」-> 必須呼叫 `add_expense`；查帳與安排花銷呼叫 `get_expense_summary`。
+- 凡提到「活動/約會/行程/紀念日」-> 必須呼叫 `add_event`；查行程呼叫 `get_upcoming_events`。
 - 只有性格、喜好、外觀特徵 -> 才呼叫 `learn_about_user`。
 """
 
@@ -274,6 +272,17 @@ async def on_message(message):
                     h_parts.append(types.Part.from_text(text="[圖片]"))
             if not c_parts: return
             if not cmd: c_parts.insert(0, types.Part.from_text(text="傳送了一張圖片給你看"))
+
+            # 自動偵測關鍵字並強制提醒 AI 呼叫對應記錄工具
+            force_hints = []
+            if any(k in cmd for k in ["生理期", "月經", "經期", "大姨媽", "那個來"]):
+                force_hints.append("【系統強制指令：使用者提到了生理期，你現在必須立刻呼叫 `log_period` 工具寫入經期紀錄，不可只口頭回覆！】")
+            if any(k in cmd for k in ["花了", "花掉", "買了", "元", "塊", "記帳", "支出"]):
+                force_hints.append("【系統強制指令：使用者提到了消費金額，若為新消費必須立刻呼叫 `add_expense` 工具記帳！】")
+            if any(k in cmd for k in ["行程", "活動", "約會", "紀念日", "點要", "要去", "記得提醒"]):
+                force_hints.append("【系統強制指令：使用者提到了活動或行程，若為新行程必須立刻呼叫 `add_event` 工具排入活動頻道！】")
+            if force_hints:
+                c_parts.append(types.Part.from_text(text="\n" + "\n".join(force_hints)))
 
             _, ts = tw_str()
             m_ctx = "\n".join(f"- {m}" for m in memories) or "（無）"
