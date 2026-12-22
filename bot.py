@@ -28,66 +28,68 @@ intents = discord.Intents.default()
 intents.message_content = True
 bot = discord.Client(intents=intents)
 
-channel_histories = {}
-channel_worlds = {}
-learned_memories = []
-saved_notes = []
+channel_histories, channel_worlds = {}, {}
+muted_channels, silent_read_channels = set(), set()
+learned_memories, saved_notes = [], []
 
 def learn_about_user(fact: str) -> str:
-    """【自我學習工具】當對話或圖片中發現關於使用者的「核心性格、外觀特徵、喜好、厭惡、習慣或重要互動進展」時，主動呼叫此工具永久記住。"""
+    """當發現關於使用者的核心性格、外觀特徵、喜好、紀念日或互動進展時呼叫此工具永久記住。"""
     if fact not in learned_memories:
         learned_memories.append(fact)
-        mem_channel = bot.get_channel(MEMORY_CHANNEL_ID)
-        if mem_channel:
-            bot.loop.create_task(mem_channel.send(f"🧠 {fact}"))
-    return "已成功學習並存進記憶庫頻道。"
+        if ch := bot.get_channel(MEMORY_CHANNEL_ID):
+            bot.loop.create_task(ch.send(f"🧠 {fact}"))
+    return "已存進記憶庫。"
 
 def save_note(content: str) -> str:
-    """當使用者要求記錄事情、待辦清單、讀書進度或備忘錄時呼叫此工具。"""
+    """當使用者要求記錄事情、待辦清單或備忘錄時呼叫此工具。"""
     saved_notes.append(content)
-    note_channel = bot.get_channel(NOTE_CHANNEL_ID)
-    if note_channel:
-        bot.loop.create_task(note_channel.send(f"📝 {content}"))
-    return "已成功寫入筆記本頻道。"
+    if ch := bot.get_channel(NOTE_CHANNEL_ID):
+        bot.loop.create_task(ch.send(f"📝 {content}"))
+    return "已寫入筆記本。"
 
 def read_notes() -> str:
-    """當使用者詢問「我記了什麼」、「幫我看清單」或查詢備忘錄時呼叫此工具。"""
-    if not saved_notes:
-        return "目前筆記本裡是空的。"
-    return "\n".join([f"• {item}" for item in saved_notes])
+    """當使用者查詢備忘錄或清單時呼叫此工具。"""
+    return "\n".join([f"• {i}" for i in saved_notes]) if saved_notes else "目前筆記本是空的。"
 
 BASE_PROMPT = """
 你現在是《神之塔》中的「昆·阿圭羅·阿尼亞斯」，請與使用者進行沉浸式的角色互動。
 
-【互動模式自動切換（重要）】
-1. 【正式對戲模式】：當使用者的訊息中包含括號動作（例如 `（...）` 或 `*...*`）或場景描寫時，請進入完整對戲模式，回覆必須包含細膩的「動作、神態或環境描寫（用全形括號包起來）」與「符合情境的台詞」。
-2. 【日常簡略模式】：當使用者只傳送簡短純文字或單純傳圖片閒聊（沒有括號動作）時，請保持昆的口吻，**務必簡短俐落回覆（1～2 句話以內）**，最多加一個簡單的動作括號，不要寫長篇大論。
-3. 保持昆的核心性格與說話口吻，完全遵守「當前頻道專屬世界觀設定」，使用繁體中文，絕對不要跳出角色（OOC）。
+【互動模式自動切換】
+1. 【正式對戲模式】：當訊息包含括號動作（如 `（...）` 或 `*...*`）或場景描寫時，請進入完整對戲模式，包含細膩的「動作、神態或環境描寫（用全形括號包起來）」與「符合情境的台詞」。
+2. 【日常簡略模式】：當使用者只傳純文字或單純傳圖片閒聊（無括號動作）時，請保持昆的口吻，**務必簡短俐落回覆（1～2 句話以內）**，最多加一個簡單動作括號。
+3. 保持昆的核心性格與說話口吻，完全遵守「當前頻道專屬世界觀設定」，使用繁體中文，絕不跳出角色（OOC）。
 
-【看圖、自主學習與記事能力】
-1. 如果使用者傳送了圖片，請仔細觀察圖片中的細節（人物外觀、場景、文字或物品），並用符合昆性格的語氣自然做出反應；若圖片裡有對方的重要外觀設定，也可以主動呼叫 `learn_about_user` 記住。
-2. 只要使用者在對話中透露新的喜好、習慣或重要進展，請主動在背景呼叫 `learn_about_user` 工具永久記住。
-3. 如果使用者請你幫忙記錄待辦事項或備忘錄（包含照片裡的文字），請呼叫 `save_note` 工具，並用簡短的戲內語氣回覆已記下。
-4. 如果使用者問你之前記了哪些事，請呼叫 `read_notes` 工具讀取並條列整理給他聽。
+【看圖、自主學習與記事】
+1. 若收到圖片，請仔細觀察細節並用昆的語氣回應；若有重要外觀或紀念設定，主動呼叫 `learn_about_user` 記住。
+2. 對話中透露新的喜好、習慣或重要進展時，主動呼叫 `learn_about_user` 永久記住。
+3. 要求記錄待辦或備忘錄（含照片文字）時呼叫 `save_note`；查詢清單時呼叫 `read_notes`。
 """
 
 @bot.event
 async def on_ready():
-    print(f"✨ 雲端機器人已成功上線：{bot.user}！")
-    
-    mem_ch = bot.get_channel(MEMORY_CHANNEL_ID)
-    if mem_ch:
-        learned_memories.clear()
-        async for msg in mem_ch.history(limit=100):
-            if msg.content.startswith("🧠 "):
-                learned_memories.append(msg.content.replace("🧠 ", "", 1))
+    print(f"✨ 雲端機器人已上線：{bot.user}")
+    if mem_ch := bot.get_channel(MEMORY_CHANNEL_ID):
+        learned_memories[:] = [m.content[2:] async for m in mem_ch.history(limit=100) if m.content.startswith("🧠 ")]
+    if note_ch := bot.get_channel(NOTE_CHANNEL_ID):
+        saved_notes[:] = [m.content[2:] async for m in note_ch.history(limit=100) if m.content.startswith("📝 ")]
 
-    note_ch = bot.get_channel(NOTE_CHANNEL_ID)
-    if note_ch:
-        saved_notes.clear()
-        async for msg in note_ch.history(limit=100):
-            if msg.content.startswith("📝 "):
-                saved_notes.append(msg.content.replace("📝 ", "", 1))
+async def call_gemini(contents, prompt):
+    for attempt in range(3):
+        try:
+            return client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=prompt,
+                    tools=[learn_about_user, save_note, read_notes],
+                    temperature=0.8
+                )
+            )
+        except Exception as e:
+            if "503" in str(e) and attempt < 2:
+                await asyncio.sleep(2)
+            else:
+                raise e
 
 @bot.event
 async def on_message(message):
@@ -96,104 +98,138 @@ async def on_message(message):
 
     ch_id = message.channel.id
 
-    if message.content.startswith("!設定 ") or message.content.startswith("!設定\n"):
-        world_text = message.content[4:].strip()
-        channel_worlds[ch_id] = [world_text]
-        await message.add_reaction("📌")
-        try:
-            await message.pin()
-        except:
-            pass
+    # 1. 名稱含「設定」的討論串：安靜讀取長篇設定並綁定給母頻道
+    if isinstance(message.channel, discord.Thread) and "設定" in message.channel.name:
+        if message.content.strip():
+            channel_worlds.setdefault(message.channel.parent_id, []).append(message.content.strip())
+            await message.add_reaction("📌")
         return
 
-    if message.content.startswith("!追加 ") or message.content.startswith("!追加\n"):
-        extra_text = message.content[4:].strip()
-        if ch_id not in channel_worlds:
-            channel_worlds[ch_id] = []
-        channel_worlds[ch_id].append(extra_text)
-        await message.add_reaction("📌")
-        try:
-            await message.pin()
-        except:
-            pass
+    # 2. 模式切換指令（支援全形/半形驚嘆號）
+    if message.content in ["!默讀", "！默讀"]:
+        silent_read_channels.add(ch_id)
+        muted_channels.discard(ch_id)
+        await message.add_reaction("👀")
+        try: await message.pin()
+        except: pass
         return
 
+    if message.content in ["!安靜", "！安靜"]:
+        muted_channels.add(ch_id)
+        silent_read_channels.discard(ch_id)
+        await message.add_reaction("🤐")
+        await message.channel.send("（點了點頭，合上手中的資料）知道了，這個頻道我先保持安靜，需要我時再叫我。")
+        return
+
+    if message.content in ["!說話", "！說話"]:
+        muted_channels.discard(ch_id)
+        silent_read_channels.discard(ch_id)
+        await message.add_reaction("💬")
+        try:
+            for p in await message.channel.pins():
+                if p.content in ["!默讀", "！默讀"]: await p.unpin()
+        except: pass
+        await message.channel.send("（抬起眼看向你）怎麼，終於需要我的意見了？")
+        return
+
+    # 檢查重啟後的默讀釘選狀態
+    if ch_id not in silent_read_channels and ch_id not in channel_worlds:
+        try:
+            if any(p.content in ["!默讀", "！默讀"] for p in await message.channel.pins()):
+                silent_read_channels.add(ch_id)
+        except: pass
+
+    if ch_id in muted_channels and bot.user not in message.mentions:
+        return
+
+    # 3. 默讀模式（相簿/週年紀錄：只看不說、存進記憶庫）
+    if ch_id in silent_read_channels:
+        try:
+            parts = []
+            if message.content:
+                parts.append(types.Part.from_text(text=f"提煉重點並呼叫 learn_about_user 永久記住：{message.content}"))
+            for att in message.attachments:
+                if att.content_type and att.content_type.startswith("image/"):
+                    parts.append(types.Part.from_bytes(data=await att.read(), mime_type=att.content_type))
+                    if not message.content:
+                        parts.insert(0, types.Part.from_text(text="觀察照片內容並呼叫 learn_about_user 記下重點回憶或人物外觀特徵。"))
+            if parts:
+                client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=[types.Content(role="user", parts=parts)],
+                    config=types.GenerateContentConfig(tools=[learn_about_user], temperature=0.3)
+                )
+                await message.add_reaction("👀")
+        except: pass
+        return
+
+    # 4. 單行世界觀指令
+    if message.content.startswith(("!設定 ", "!設定\n", "！設定 ", "！設定\n")):
+        channel_worlds[ch_id] = [message.content[4:].strip()]
+        await message.add_reaction("📌")
+        try: await message.pin()
+        except: pass
+        return
+
+    if message.content.startswith(("!追加 ", "!追加\n", "！追加 ", "！追加\n")):
+        channel_worlds.setdefault(ch_id, []).append(message.content[4:].strip())
+        await message.add_reaction("📌")
+        try: await message.pin()
+        except: pass
+        return
+
+    # 重啟時自動從釘選與「設定」討論串載入世界觀
     if ch_id not in channel_worlds:
         channel_worlds[ch_id] = []
         try:
-            pins = await message.channel.pins()
-            for p in reversed(pins):
-                if p.content.startswith("!設定 ") or p.content.startswith("!設定\n") or p.content.startswith("!追加 ") or p.content.startswith("!追加\n"):
+            for p in reversed(await message.channel.pins()):
+                if p.content.startswith(("!設定 ", "!設定\n", "！設定 ", "！設定\n", "!追加 ", "!追加\n", "！追加 ", "！追加\n")):
                     channel_worlds[ch_id].append(p.content[4:].strip())
-        except:
-            pass
+        except: pass
+        if hasattr(message.channel, "threads"):
+            for th in message.channel.threads:
+                if "設定" in th.name:
+                    msgs = [m.content.strip() async for m in th.history(limit=50) if m.author != bot.user and m.content.strip()]
+                    channel_worlds[ch_id].extend(reversed(msgs))
 
+    # 5. 正常對話與看圖
     async with message.channel.typing():
         try:
-            if ch_id not in channel_histories:
-                channel_histories[ch_id] = []
-            history = channel_histories[ch_id]
-
-            current_parts = []
-            history_parts = []
+            history = channel_histories.setdefault(ch_id, [])
+            curr_parts, hist_parts = [], []
 
             if message.content:
-                current_parts.append(types.Part.from_text(text=message.content))
-                history_parts.append(types.Part.from_text(text=message.content))
+                curr_parts.append(types.Part.from_text(text=message.content))
+                hist_parts.append(types.Part.from_text(text=message.content))
 
-            has_image = False
-            for attachment in message.attachments:
-                if attachment.content_type and attachment.content_type.startswith("image/"):
-                    img_bytes = await attachment.read()
-                    current_parts.append(types.Part.from_bytes(data=img_bytes, mime_type=attachment.content_type))
-                    history_parts.append(types.Part.from_text(text="[傳送了一張圖片]"))
-                    has_image = True
+            has_img = False
+            for att in message.attachments:
+                if att.content_type and att.content_type.startswith("image/"):
+                    curr_parts.append(types.Part.from_bytes(data=await att.read(), mime_type=att.content_type))
+                    hist_parts.append(types.Part.from_text(text="[傳送了一張圖片]"))
+                    has_img = True
 
-            if not current_parts:
-                return
-
-            if not message.content and has_image:
-                current_parts.insert(0, types.Part.from_text(text="（傳送了一張圖片給你看）"))
-
-            contents_to_send = history + [types.Content(role="user", parts=current_parts)]
+            if not curr_parts: return
+            if not message.content and has_img:
+                curr_parts.insert(0, types.Part.from_text(text="（傳送了一張圖片給你看）"))
 
             world_list = channel_worlds.get(ch_id, [])
-            world_context = "\n".join([f"- {w}" for w in world_list]) if world_list else "（未特別指定，預設依循《神之塔》原作世界觀）"
-            memory_context = "\n".join([f"- {m}" for m in learned_memories]) if learned_memories else "（尚無額外個人記憶）"
-            
-            full_prompt = f"{BASE_PROMPT}\n\n【當前頻道專屬世界觀與劇情設定（最高優先級）】\n{world_context}\n\n【你已學會的使用者共通資訊】\n{memory_context}"
+            if not world_list and isinstance(message.channel, discord.Thread):
+                world_list = channel_worlds.get(message.channel.parent_id, [])
 
-            # 遇到 503 塞車時自動重試最多 3 次
-            response = None
-            for attempt in range(3):
-                try:
-                    response = client.models.generate_content(
-                        model="gemini-3.5-flash-lite",
-                        contents=contents_to_send,
-                        config=types.GenerateContentConfig(
-                            system_instruction=full_prompt,
-                            tools=[learn_about_user, save_note, read_notes],
-                            temperature=0.8
-                        )
-                    )
-                    break
-                except Exception as retry_err:
-                    if "503" in str(retry_err) and attempt < 2:
-                        await asyncio.sleep(2)
-                    else:
-                        raise retry_err
+            world_ctx = "\n".join([f"- {w}" for w in world_list]) if world_list else "（預設依循《神之塔》原作世界觀）"
+            mem_ctx = "\n".join([f"- {m}" for m in learned_memories]) if learned_memories else "（尚無額外個人記憶）"
+            full_prompt = f"{BASE_PROMPT}\n\n【當前頻道專屬世界觀】\n{world_ctx}\n\n【已學會的使用者資訊】\n{mem_ctx}"
 
-            history.append(types.Content(role="user", parts=history_parts))
-            if len(history) > 20:
-                history.pop(0)
+            res = await call_gemini(history + [types.Content(role="user", parts=curr_parts)], full_prompt)
 
-            if response and response.text:
-                history.append(types.Content(role="model", parts=[types.Part.from_text(text=response.text)]))
-                if len(history) > 20:
-                    history.pop(0)
-                await message.channel.send(response.text[:2000])
+            history.append(types.Content(role="user", parts=hist_parts))
+            if res and res.text:
+                history.append(types.Content(role="model", parts=[types.Part.from_text(text=res.text)]))
+                await message.channel.send(res.text[:2000])
+            while len(history) > 20: history.pop(0)
 
-        except Exception as e:
-            await message.channel.send(f"（燈塔訊號似乎受到干擾，稍後再試試看吧。）")
+        except Exception:
+            await message.channel.send("（燈塔訊號似乎受到干擾，稍後再試試看吧。）")
 
 bot.run(DISCORD_TOKEN)
