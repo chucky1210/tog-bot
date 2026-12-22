@@ -235,8 +235,8 @@ async def on_message(message):
                 await message.channel.send(res.text[:2000])
             while len(history) > 20: history.pop(0)
 
-        except Exception as e:
+                        except Exception as e:
             print(f"❌ 錯誤詳情：{e}")
-            await message.channel.send("昆微微皺起眉頭，按了按太陽穴。「……燈塔訊號似乎受到干擾，稍後再試試看吧。」")
+            await message.channel.send(f"昆微微皺起眉頭。（錯誤原因：`{str(e)[:1500]}`）")
 
 bot.run(DISCORD_TOKEN)
