@@ -41,9 +41,9 @@ def tw_str():
 def send_to_sys_ch(ch_id: int, text: str) -> str:
     if not ch_id: return "（未設定頻道ID）"
     ch = bot.get_channel(ch_id)
-    if not ch: return f"（找不到頻道 {ch_id}，請檢查機器人權限）"
+    if not ch: return f"（找不到頻道 {ch_id}，請確認私人頻道權限已加入機器人）"
     bot.loop.create_task(ch.send(text))
-    return "已成功寫入頻道。"
+    return "成功寫入專屬頻道。"
 
 def learn_about_user(fact: str) -> str:
     """【僅限性格/喜好/外觀】記住使用者的個性、外觀或一般喜好。禁止用來記經期、花費、活動或待辦！"""
@@ -105,6 +105,19 @@ def get_upcoming_events() -> str:
     up = sorted(f"• {r}" for r in events if r.split()[0] >= tw_now().strftime("%Y-%m-%d"))
     return "\n".join(up[:15]) or "目前沒有未來活動。"
 
+TOOL_MAP = {
+    "learn_about_user": learn_about_user,
+    "save_note": save_note,
+    "read_notes": read_notes,
+    "add_expense": add_expense,
+    "get_expense_summary": get_expense_summary,
+    "log_period": log_period,
+    "get_period_info": get_period_info,
+    "add_event": add_event,
+    "get_upcoming_events": get_upcoming_events,
+}
+TOOLS = list(TOOL_MAP.values())
+
 TOOL_RULES = """
 【工具嚴格分工鐵則】
 - 凡提到「生理期/月經/大姨媽/經期」-> 必須呼叫 `log_period`，嚴禁呼叫 `learn_about_user`！
@@ -124,15 +137,23 @@ CHAT_PROMPT = f"""你是《神之塔》的「昆·阿圭羅·阿尼亞斯」，�
 3. 保持冷靜精明又偶爾體貼的口吻，接近經期時提醒保暖少喝冰飲，繁體中文。"""
 
 SAFETY = [types.SafetySetting(category=c, threshold="BLOCK_NONE") for c in ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"]]
-TOOLS = [learn_about_user, save_note, read_notes, add_expense, get_expense_summary, log_period, get_period_info, add_event, get_upcoming_events]
 
+# 手動接住並執行工具呼叫的核心函式
 async def call_gemini(contents, prompt):
-    for i in range(3):
-        try:
-            return await client.aio.models.generate_content(model="gemini-3.5-flash-lite", contents=contents, config=types.GenerateContentConfig(system_instruction=prompt, tools=TOOLS, safety_settings=SAFETY, temperature=0.8))
-        except Exception as e:
-            if ("503" in str(e) or "429" in str(e)) and i < 2: await asyncio.sleep(2)
-            else: raise e
+    cfg = types.GenerateContentConfig(system_instruction=prompt, tools=TOOLS, safety_settings=SAFETY, temperature=0.8)
+    curr = list(contents)
+    for _ in range(3):
+        res = await client.aio.models.generate_content(model="gemini-3.5-flash-lite", contents=curr, config=cfg)
+        if not res.function_calls:
+            return res
+        curr.append(res.candidates[0].content)
+        fn_parts = []
+        for fc in res.function_calls:
+            fn = TOOL_MAP.get(fc.name)
+            out = fn(**dict(fc.args)) if fn else "未知工具"
+            fn_parts.append(types.Part.from_function_response(name=fc.name, response={"result": str(out)}))
+        curr.append(types.Content(role="user", parts=fn_parts))
+    return res
 
 async def send_proactive(prompt, cue):
     for cid in list(proactive):
@@ -241,7 +262,7 @@ async def on_message(message):
             for att in message.attachments:
                 if att.content_type and att.content_type.startswith("image/"): parts.append(types.Part.from_bytes(data=await att.read(), mime_type=att.content_type))
             if parts:
-                await client.aio.models.generate_content(model="gemini-3.5-flash-lite", contents=[types.Content(role="user", parts=parts)], config=types.GenerateContentConfig(tools=TOOLS, safety_settings=SAFETY, temperature=0.3))
+                await call_gemini([types.Content(role="user", parts=parts)], "提煉重點並呼叫 learn_about_user 記住。")
                 await message.add_reaction("👀")
         except: pass
         return
@@ -273,14 +294,13 @@ async def on_message(message):
             if not c_parts: return
             if not cmd: c_parts.insert(0, types.Part.from_text(text="傳送了一張圖片給你看"))
 
-            # 自動偵測關鍵字並強制提醒 AI 呼叫對應記錄工具
             force_hints = []
             if any(k in cmd for k in ["生理期", "月經", "經期", "大姨媽", "那個來"]):
-                force_hints.append("【系統強制指令：使用者提到了生理期，你現在必須立刻呼叫 `log_period` 工具寫入經期紀錄，不可只口頭回覆！】")
+                force_hints.append("【系統強制指令：必須立刻呼叫 `log_period` 寫入經期紀錄！】")
             if any(k in cmd for k in ["花了", "花掉", "買了", "元", "塊", "記帳", "支出"]):
-                force_hints.append("【系統強制指令：使用者提到了消費金額，若為新消費必須立刻呼叫 `add_expense` 工具記帳！】")
+                force_hints.append("【系統強制指令：若為消費支出必須立刻呼叫 `add_expense` 記帳！】")
             if any(k in cmd for k in ["行程", "活動", "約會", "紀念日", "點要", "要去", "記得提醒"]):
-                force_hints.append("【系統強制指令：使用者提到了活動或行程，若為新行程必須立刻呼叫 `add_event` 工具排入活動頻道！】")
+                force_hints.append("【系統強制指令：若為新活動必須立刻呼叫 `add_event` 排程！】")
             if force_hints:
                 c_parts.append(types.Part.from_text(text="\n" + "\n".join(force_hints)))
 
