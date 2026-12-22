@@ -30,7 +30,7 @@ bot = discord.Client(intents=intents)
 
 channel_histories, channel_worlds = {}, {}
 muted_channels, silent_read_channels = set(), set()
-checked_pins = set()  # 記錄已經檢查過釘選的頻道
+checked_pins = set()
 learned_memories, saved_notes = [], []
 
 def learn_about_user(fact: str) -> str:
@@ -113,7 +113,7 @@ async def on_message(message):
             await message.add_reaction("📌")
         return
 
-    # 2. 重啟時從釘選恢復「安靜」與「默讀」狀態（確保主機重啟也不會忘記閉嘴）
+    # 2. 重啟時從釘選恢復「安靜」與「默讀」狀態
     if ch_id not in checked_pins:
         checked_pins.add(ch_id)
         try:
@@ -123,7 +123,7 @@ async def on_message(message):
                     silent_read_channels.add(ch_id)
                 elif p_text in ["!安靜", "！安靜"]:
                     muted_channels.add(ch_id)
-        except:
+        except Exception:
             pass
 
     # 3. 模式切換與記憶重置指令
@@ -137,19 +137,22 @@ async def on_message(message):
         silent_read_channels.add(ch_id)
         muted_channels.discard(ch_id)
         await message.add_reaction("👀")
-        try: await message.pin()
-        except: pass
+        try:
+            await message.pin()
+        except Exception:
+            pass
         return
 
     if msg_text in ["!安靜", "！安靜"]:
         muted_channels.add(ch_id)
         silent_read_channels.discard(ch_id)
         await message.add_reaction("🤐")
-        try: await message.pin()
-        except: pass
+        try:
+            await message.pin()
+        except Exception:
+            pass
         return
 
-    # 輸入 !說話 或 !接戲：解除靜音並立刻接續你剛剛在安靜期間傳的所有劇情！
     if msg_text in ["!說話", "！說話", "!接戲", "！接戲"]:
         was_muted = ch_id in muted_channels
         muted_channels.discard(ch_id)
@@ -159,9 +162,9 @@ async def on_message(message):
             for p in await message.channel.pins():
                 if p.content.strip() in ["!默讀", "！默讀", "!安靜", "！安靜"]:
                     await p.unpin()
-        except: pass
+        except Exception:
+            pass
 
-        # 如果剛解除安靜且有累積的劇情，直接觸發 AI 接戲；若沒有累積劇情則說開場白
         history = channel_histories.get(ch_id, [])
         if was_muted and history and history[-1].role == "user":
             msg_text = "（請根據以上我剛剛分段傳送的所有劇情敘述，自然地接續寫出昆的反應與下一段劇情）"
@@ -169,7 +172,7 @@ async def on_message(message):
             await message.channel.send("昆抬起眼看向妳，指尖輕敲著桌面。「怎麼，終於需要我的意見了？」")
             return
 
-    # 4. 安靜模式（分段傳長文專用：完全不回話，但會默默把你傳的段落存進對話記憶裡！）
+    # 4. 安靜模式（分段傳長文專用：完全不回話，默默存進對話記憶）
     if ch_id in muted_channels:
         if msg_text:
             history = channel_histories.setdefault(ch_id, [])
@@ -196,22 +199,27 @@ async def on_message(message):
                     config=types.GenerateContentConfig(tools=[learn_about_user], temperature=0.3)
                 )
                 await message.add_reaction("👀")
-        except: pass
+        except Exception:
+            pass
         return
 
     # 6. 單行世界觀指令
     if msg_text.startswith(("!設定 ", "!設定\n", "！設定 ", "！設定\n")):
         channel_worlds[ch_id] = [msg_text[4:].strip()]
         await message.add_reaction("📌")
-        try: await message.pin()
-        except: pass
+        try:
+            await message.pin()
+        except Exception:
+            pass
         return
 
     if msg_text.startswith(("!追加 ", "!追加\n", "！追加 ", "！追加\n")):
         channel_worlds.setdefault(ch_id, []).append(msg_text[4:].strip())
         await message.add_reaction("📌")
-        try: await message.pin()
-        except: pass
+        try:
+            await message.pin()
+        except Exception:
+            pass
         return
 
     # 重啟時自動從釘選與「設定」討論串載入世界觀
@@ -221,7 +229,8 @@ async def on_message(message):
             for p in reversed(await message.channel.pins()):
                 if p.content.strip().startswith(("!設定 ", "!設定\n", "！設定 ", "！設定\n", "!追加 ", "!追加\n", "！追加 ", "！追加\n")):
                     channel_worlds[ch_id].append(p.content.strip()[4:].strip())
-        except: pass
+        except Exception:
+            pass
         if hasattr(message.channel, "threads"):
             for th in message.channel.threads:
                 if "設定" in th.name:
@@ -245,7 +254,8 @@ async def on_message(message):
                     hist_parts.append(types.Part.from_text(text="[傳送了一張圖片]"))
                     has_img = True
 
-            if not curr_parts: return
+            if not curr_parts:
+                return
             if not msg_text and has_img:
                 curr_parts.insert(0, types.Part.from_text(text="（傳送了一張圖片給你看）"))
 
@@ -255,5 +265,3 @@ async def on_message(message):
 
             world_ctx = "\n".join([f"- {w}" for w in world_list]) if world_list else "（預設依循《神之塔》原作世界觀）"
             mem_ctx = "\n".join([f"- {m}" for m in learned_memories]) if learned_memories else "（尚無額外個人記憶）"
-            full_prompt = f"{BASE_PROMPT}\n\n【當前頻道專屬世界觀】\n{world_ctx}\n\n【已學會的使用者資訊】\n{mem_ctx}"
-
