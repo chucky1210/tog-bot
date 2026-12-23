@@ -2,10 +2,7 @@ import discord
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
-import os
-import json
-import random
-import asyncio
+import os, json, random
 from threading import Thread
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
@@ -13,13 +10,9 @@ class KeepAliveHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"Multiverse Auto-Categorized Bot is alive!")
+        self.wfile.write(b"Multiverse Bot Alive!")
 
-def run_web():
-    port = int(os.environ.get("PORT", 8080))
-    HTTPServer(("0.0.0.0", port), KeepAliveHandler).serve_forever()
-
-Thread(target=run_web, daemon=True).start()
+Thread(target=lambda: HTTPServer(("0.0.0.0", int(os.environ.get("PORT", 8080))), KeepAliveHandler).serve_forever(), daemon=True).start()
 
 DISCORD_TOKEN = os.environ.get("DISCORD_TOKEN")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
@@ -31,195 +24,160 @@ intents = discord.Intents.default()
 intents.message_content = True
 bot = discord.Client(intents=intents)
 
-channel_histories = {}
-channel_worlds = {}
-channel_states = {}
-channel_memories = {}
-
+channel_histories, channel_worlds, channel_states, channel_memories = {}, {}, {}, {}
 MONTHS = ["一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"]
 TIME_SLOTS = ["🌅 清晨", "☀️ 正午", "🌇 黃昏", "🌙 深夜"]
 WEATHERS = ["晴朗無雲", "微風徐徐", "薄霧瀰漫", "細雨綿綿", "星空璀璨", "陰雲密布"]
 
-def get_channel_state(ch_id: int, channel_name: str = "") -> dict:
+def get_state(ch_id: int, ch_name: str = "") -> dict:
     if ch_id not in channel_states:
-        default_theme = f"《{channel_name}》專屬世界觀" if channel_name else "《神之塔》原作世界觀"
         channel_states[ch_id] = {
-            "world_theme": default_theme,
-            "currency": "積分",
-            "month_idx": 2,
-            "day": 15,
-            "time_idx": 1,
-            "weather": "微風徐徐",
-            "location": "初始據點",
-            "location_desc": "安靜舒適的起點，隨時準備展開新的探索。",
-            "trust": 35,
-            "hp": 100,
-            "points": 5000,
-            "mood": "冷靜觀察中",
-            "inner_thought": "新的環境嗎？先觀察一下周圍的狀況再說吧。"
+            "world": f"《{ch_name}》專屬世界觀" if ch_name else "《神之塔》原作世界觀",
+            "curr": "積分", "m": 2, "d": 15, "t": 1, "w": "微風徐徐",
+            "loc": "初始據點", "desc": "安靜舒適的起點，隨時準備展開探索。",
+            "trust": 35, "hp": 100, "pts": 5000, "mood": "冷靜觀察中",
+            "thought": "新的環境嗎？先觀察一下周圍的狀況再說吧。"
         }
     return channel_states[ch_id]
 
-def advance_calendar(state: dict, steps: int = 1):
+def step_time(s: dict, steps: int = 1):
     for _ in range(steps):
-        state["time_idx"] += 1
-        if state["time_idx"] >= len(TIME_SLOTS):
-            state["time_idx"] = 0
-            state["day"] += 1
+        s["t"] += 1
+        if s["t"] >= 4:
+            s["t"] = 0
+            s["d"] += 1
             if random.random() < 0.65:
-                state["weather"] = random.choice(WEATHERS)
-            if state["day"] > 30:
-                state["day"] = 1
-                state["month_idx"] = (state["month_idx"] + 1) % 12
+                s["w"] = random.choice(WEATHERS)
+            if s["d"] > 30:
+                s["d"] = 1
+                s["m"] = (s["m"] + 1) % 12
 
-def get_calendar_str(state: dict) -> str:
-    m_name = MONTHS[state["month_idx"]]
-    t_name = TIME_SLOTS[state["time_idx"]]
-    return f"{m_name}{state['day']}日 ｜ {t_name} ｜ {state['weather']}"
+def cal_str(s: dict) -> str:
+    return f"{MONTHS[s['m']]}{s['d']}日 ｜ {TIME_SLOTS[s['t']]} ｜ {s['w']}"
 
-class MultiverseResponse(BaseModel):
-    story_text: str = Field(description="高度隨機且符合當前頻道世界觀的劇情描寫與昆的對話（嚴禁括號，第三人稱全知視角，稱呼對方為「妳」，約 160~280 字）")
-    updated_world_theme: str = Field(description="若本次觸發了世界觀切換或初次適應頻道主題，填寫該世界觀簡稱（例如：現代都市校園、西幻魔法帝國）；否則留空字串")
-    updated_currency: str = Field(description="若切換了新世界觀，填寫該世界的貨幣名稱（例如：金幣、信用點、日圓）；否則留空字串")
-    new_location_name: str = Field(description="若移動到了新地點或切換了世界觀，自動生成一個完全貼合該世界觀的具體地點名稱；若留在原地則留空字串")
-    new_location_desc: str = Field(description="若生成了新地點，用一句話生動描述該地點的環境與氛圍；否則留空字串")
-    time_passed: int = Field(description="消耗的時間段數量（一般對話為 0，移動、逛街或戰鬥為 1，休息睡覺為 2）")
-    trust_change: int = Field(description="信任度變化（-3 到 +5 之間）")
-    hp_change: int = Field(description="體力/狀態變化（受傷為負數，休息或進食為正數，無變化為 0）")
-    points_change: int = Field(description="金錢/積分變化（消費為負數，賺取或獲得獎勵為正數，無變化為 0）")
-    current_mood: str = Field(description="昆當下的表面情緒")
-    inner_thought: str = Field(description="昆沒說出口的真實內心獨白（30~60 字，嚴禁括號）")
-    new_memory: str = Field(description="若發生了值得永久記住的重要事件或關鍵物品，寫成一句簡短紀錄；否則留空字串")
+class TurnData(BaseModel):
+    story: str = Field(description="符合當前世界觀的隨機劇情與昆的對話（嚴禁括號，第三人稱全知視角，稱呼對方為「妳」，約160~260字）")
+    new_world: str = Field(description="若切換了世界觀則填寫新世界簡稱，否則留空字串")
+    new_curr: str = Field(description="若切換了世界觀則填寫新貨幣名稱（如金幣、日圓），否則留空字串")
+    new_loc: str = Field(description="若移動或切換世界則自動生成貼合世界觀的新地點名稱，否則留空字串")
+    new_desc: str = Field(description="若生成了新地點則用一句話描述環境，否則留空字串")
+    time_pass: int = Field(description="消耗時段數（一般對話0，移動/戰鬥1，休息2）")
+    t_diff: int = Field(description="信任度變化（-3到+5）")
+    h_diff: int = Field(description="體力變化（受傷負數，休息進食正數，否則0）")
+    p_diff: int = Field(description="金錢變化（消費負數，賺取正數，否則0）")
+    mood: str = Field(description="昆當下的表面情緒")
+    thought: str = Field(description="昆沒說出口的真實心聲（30~60字，嚴禁括號）")
+    memory: str = Field(description="若發生值得永久記住的重要事件則寫一句簡短紀錄，否則留空字串")
 
-def save_channel_state(ch_id: int, state: dict):
+def save_state(ch_id: int, s: dict):
     if ch := bot.get_channel(MEMORY_CHANNEL_ID):
-        data_str = (
-            f"🌌 CH[{ch_id}]:{state['world_theme']}|{state['currency']}|"
-            f"{state['month_idx']}|{state['day']}|{state['time_idx']}|"
-            f"{state['weather']}|{state['trust']}|{state['hp']}|"
-            f"{state['points']}|{state['location']}|{state['location_desc']}"
-        )
-        bot.loop.create_task(ch.send(data_str))
+        msg = f"🌌 CH[{ch_id}]:{s['world']}|{s['curr']}|{s['m']}|{s['d']}|{s['t']}|{s['w']}|{s['trust']}|{s['hp']}|{s['pts']}|{s['loc']}|{s['desc']}"
+        bot.loop.create_task(ch.send(msg))
 
-def add_channel_memory(ch_id: int, fact: str):
-    if not fact:
-        return
-    mem_list = channel_memories.setdefault(ch_id, [])
-    if fact not in mem_list:
-        mem_list.append(fact)
+def add_mem(ch_id: int, fact: str):
+    if fact and fact not in channel_memories.setdefault(ch_id, []):
+        channel_memories[ch_id].append(fact)
         if ch := bot.get_channel(MEMORY_CHANNEL_ID):
             bot.loop.create_task(ch.send(f"🧠 CH[{ch_id}]:{fact}"))
 
-def make_bar(val: int) -> str:
-    val = max(0, min(100, val))
-    filled = val // 10
-    return f"{'█' * filled}{'░' * (10 - filled)} {val}%"
+def bar(v: int) -> str:
+    v = max(0, min(100, v))
+    return f"{'█' * (v // 10)}{'░' * (10 - v // 10)} {v}%"
 
-def build_hud_embed(state: dict, t_diff=0, h_diff=0, p_diff=0) -> discord.Embed:
-    t_str = f" ({t_diff:+d})" if t_diff != 0 else ""
-    h_str = f" ({h_diff:+d})" if h_diff != 0 else ""
-    p_str = f" ({p_diff:+d})" if p_diff != 0 else ""
+def make_embed(s: dict, td=0, hd=0, pd=0) -> discord.Embed:
+    e = discord.Embed(title=f"📍 {s['loc']}", description=f"🌌 **世界觀**：{s['world']}\n📅 **時間軸**：{cal_str(s)}\n*{s['desc']}*", color=0x3498DB)
+    e.add_field(name="💙 信任度", value=f"{bar(s['trust'])}{f' ({td:+d})' if td else ''}", inline=True)
+    e.add_field(name="❤️ 狀態體力", value=f"{bar(s['hp'])}{f' ({hd:+d})' if hd else ''}", inline=True)
+    e.add_field(name=f"💰 持有{s['curr']}", value=f"{s['pts']:,}{f' ({pd:+d})' if pd else ''}", inline=True)
+    e.set_footer(text=f"🎭 昆的狀態：{s['mood']} ｜ 本頻道獨立自動存檔")
+    return e
 
-    embed = discord.Embed(
-        title=f"📍 {state['location']}",
-        description=f"🌌 **獨立世界觀**：{state['world_theme']}\n📅 **時間軸**：{get_calendar_str(state)}\n*{state['location_desc']}*",
-        color=0x3498DB
-    )
-    embed.add_field(name="💙 信任度", value=f"{make_bar(state['trust'])}{t_str}", inline=True)
-    embed.add_field(name="❤️ 狀態體力", value=f"{make_bar(state['hp'])}{h_str}", inline=True)
-    embed.add_field(name=f"💰 持有{state['currency']}", value=f"{state['points']:,}{p_str}", inline=True)
-    embed.set_footer(text=f"🎭 昆的狀態：{state['mood']} ｜ 本頻道獨立自動存檔中")
-    return embed
+SYS_PROMPT = """你現在是《神之塔》的「昆·阿圭羅·阿尼亞斯」，正在與使用者進行跨世界觀高自由度冒險互動。
+【絕對禁令】
+1. 嚴禁在 story 與 thought 中使用任何括號（()、（）、【】、*...*）！動作與心理必須自然融入小說段落。
+2. 採用「第三人稱全知視角」，稱呼自己為「昆」或「他」，稱呼對方一律用女字旁的「妳」，嚴禁「你」。對話用「」包覆。
+3. 無論處於何種世界觀，昆水藍髮眸、聰明狡黠、微毒舌暗中護短的靈魂不變，衣著道具與周圍環境須100%自動貼合該世界觀。
+4. 若地點為「初始據點」，請主動在 new_loc 與 new_desc 生成該世界觀的具體初始場景。結合時間天氣加入隨機小事件，絕不OOC，用繁體中文。"""
 
-MULTIVERSE_PROMPT = """
-你現在是《神之塔》中的「昆·阿圭羅·阿尼亞斯」，正在與使用者進行跨世界觀、高自由度的沉浸式冒險養成互動。
-
-【絕對格式與文風禁令】
-1. 嚴禁在 story_text 與 inner_thought 中使用任何括號（如 ()、（）、【】、*...*）！所有動作、環境細節與心理活動都必須自然融入小說段落中。
-2. 敘事視角一律採用「第三人稱全知視角」，稱呼自己為「昆」或「他」，稱呼對方一律使用女字旁的「妳」，嚴禁使用「你」。
-3. 對話台詞請使用引號「」包覆。
-
-【跨世界觀自動適應規則】
-1. 無論當前處於哪種【世界觀設定】（神之塔、現代都市、西幻魔法、校園日常、賽博龐克、古風武俠等），昆的核心性格與靈魂保持不變：水藍色短髮與眼眸、聰明狡黠、善於算計、微微毒舌卻暗中細心保護妳。
-2. 昆的衣著、隨身物品（例如在神之塔是燈塔，在現代可能是平板或手機，在魔法世界是魔導書）以及周圍建築、商店、敵人，都必須100%自動貼合當前的【世界觀設定】。
-3. 若發現當前地點還是「初始據點」，請主動在 new_location_name 與 new_location_desc 中為當前世界觀自動生成一個極具畫面感的具體初始場景。
-4. 每次回覆都要結合【時間軸與天氣】，並加入隨機的環境小事件或對話驚喜，讓互動永遠充滿新鮮感。
-5. 絕不跳出角色（OOC），使用繁體中文。
-"""
-
-class MultiverseView(discord.ui.View):
-    def __init__(self, ch_id: int):
+class GameView(discord.ui.View):
+    def __init__(self):
         super().__init__(timeout=None)
-        self.ch_id = ch_id
 
     @discord.ui.button(label="🔮 窺探心聲", style=discord.ButtonStyle.secondary, row=0)
-    async def peek_mind(self, interaction: discord.Interaction, button: discord.ui.Button):
-        state = get_channel_state(interaction.channel_id, getattr(interaction.channel, "name", ""))
-        embed = discord.Embed(
-            title="💭 昆的真實想法（僅妳可見）",
-            description=f"「{state['inner_thought']}」",
-            color=0x5DADE2
-        )
-        embed.set_footer(text=f"當前狀態：{state['mood']} ｜ {state['world_theme']}")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+    async def peek(self, itx: discord.Interaction, btn: discord.ui.Button):
+        s = get_state(itx.channel_id, getattr(itx.channel, "name", ""))
+        e = discord.Embed(title="💭 昆的真實想法（僅妳可見）", description=f"「{s['thought']}」", color=0x5DADE2)
+        e.set_footer(text=f"狀態：{s['mood']} ｜ {s['world']}")
+        await itx.response.send_message(embed=e, ephemeral=True)
 
     @discord.ui.button(label="🎲 探索當前世界新地點", style=discord.ButtonStyle.success, row=0)
-    async def discover_loc(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        ch_id = interaction.channel_id
-        ch_name = getattr(interaction.channel, "name", "")
-        state = get_channel_state(ch_id, ch_name)
-        prompt = f"（系統指令：請在目前的「{state['world_theme']}」世界觀下，自動創造一個全新的、有特色的地點名稱與環境簡介，並描寫昆與妳抵達該地點後的隨機事件！）"
-        await run_multiverse_turn(interaction.channel, ch_id, ch_name, prompt)
+    async def explore(self, itx: discord.Interaction, btn: discord.ui.Button):
+        await itx.response.defer()
+        s = get_state(itx.channel_id, getattr(itx.channel, "name", ""))
+        await play_turn(itx.channel, itx.channel_id, getattr(itx.channel, "name", ""), f"（系統指令：在「{s['world']}」世界觀下自動創造一個全新地點 new_loc 與 new_desc，描寫兩人抵達後的隨機奇遇！）")
 
     @discord.ui.button(label="🌀 隨機穿越平行世界", style=discord.ButtonStyle.primary, row=1)
-    async def random_world(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        ch_id = interaction.channel_id
-        ch_name = getattr(interaction.channel, "name", "")
-        state = get_channel_state(ch_id, ch_name)
-        themes = [
-            "現代都市・表面平靜卻暗藏異能組織的繁華夜都",
-            "西幻魔法學院・充滿魔導具與煉金術的古老學園",
-            "賽博龐克・霓虹閃爍與企業財閥統治的未來不夜城",
-            "現代日常・大學校園與周邊充滿煙火氣的商店街",
-            "蒸汽龐克・齒輪飛空艇與偵探推理盛行的霧都",
-            "末日廢土・資源稀缺但兩人相依為命的避難所邊境"
-        ]
-        candidates = [t for t in themes if t != state["world_theme"]]
-        chosen = random.choice(candidates)
-        prompt = f"（系統指令：本頻道世界觀已切換為「{chosen}」！請自動更新 updated_world_theme、updated_currency，並自動生成該世界的第一個初始地點 new_location_name 與 new_location_desc，描寫昆在這個世界觀下的身分裝扮與兩人的開場互動！）"
-        await run_multiverse_turn(interaction.channel, ch_id, ch_name, prompt)
+    async def warp(self, itx: discord.Interaction, btn: discord.ui.Button):
+        await itx.response.defer()
+        s = get_state(itx.channel_id, getattr(itx.channel, "name", ""))
+        worlds = ["現代都市・暗藏異能組織的繁華夜都", "西幻魔法學院・充滿魔導具的古老學園", "賽博龐克・霓虹與財閥統治的未來不夜城", "現代日常・大學校園與煙火氣商店街", "蒸汽龐克・齒輪飛空艇與偵探推理霧都", "末日廢土・兩人相依為命的避難所邊境"]
+        chosen = random.choice([w for w in worlds if w != s["world"]])
+        await play_turn(itx.channel, itx.channel_id, getattr(itx.channel, "name", ""), f"（系統指令：切換世界觀為「{chosen}」！請自動設定 new_world、new_curr 並生成初始地點 new_loc 與 new_desc，描寫昆在該世界的身分裝扮與開場互動！）")
 
     @discord.ui.button(label="⚡ 觸發隨機突發事件", style=discord.ButtonStyle.danger, row=1)
-    async def random_event(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        ch_id = interaction.channel_id
-        ch_name = getattr(interaction.channel, "name", "")
-        state = get_channel_state(ch_id, ch_name)
-        prompt = f"（系統指令：請根據本頻道的「{state['world_theme']}」與地點「{state['location']}」，隨機製造一個突發事件、意外遭遇、商店奇遇或戰鬥危機，描寫昆如何冷靜應對並與妳互動！）"
-        await run_multiverse_turn(interaction.channel, ch_id, ch_name, prompt)
+    async def event(self, itx: discord.Interaction, btn: discord.ui.Button):
+        await itx.response.defer()
+        s = get_state(itx.channel_id, getattr(itx.channel, "name", ""))
+        await play_turn(itx.channel, itx.channel_id, getattr(itx.channel, "name", ""), f"（系統指令：根據「{s['world']}」與地點「{s['loc']}」，隨機製造突發事件、意外遭遇、商店奇遇或戰鬥危機，描寫昆如何冷靜應對並與妳配合！）")
 
-async def run_multiverse_turn(channel, ch_id: int, ch_name: str, user_input: str, image_parts=None):
+async def play_turn(channel, ch_id: int, ch_name: str, text: str, imgs=None):
     async with channel.typing():
         try:
-            state = get_channel_state(ch_id, ch_name)
-            history = channel_histories.setdefault(ch_id, [])
-            curr_parts = [types.Part.from_text(text=user_input)]
-            if image_parts:
-                curr_parts.extend(image_parts)
+            s = get_state(ch_id, ch_name)
+            hist = channel_histories.setdefault(ch_id, [])
+            parts = [types.Part.from_text(text=text)] + (imgs or [])
+            t_ctx = "\n".join([f"- {w}" for w in channel_worlds.get(ch_id, [])]) or "（無額外設定）"
+            m_ctx = "\n".join([f"- {m}" for m in (channel_memories.get(0, []) + channel_memories.get(ch_id, []))[-20:]]) or "（無）"
+            prompt = f"{SYS_PROMPT}\n【本頻道狀態({ch_name})】世界:{s['world']}(貨幣:{s['curr']})｜時間:{cal_str(s)}｜地點:{s['loc']}({s['desc']})｜信任:{s['trust']}%｜體力:{s['hp']}｜錢:{s['pts']}\n【補充設定】\n{t_ctx}\n【記憶】\n{m_ctx}"
+            res = client.models.generate_content(model="gemini-2.5-flash", contents=hist + [types.Content(role="user", parts=parts)], config=types.GenerateContentConfig(system_instruction=prompt, response_mime_type="application/json", response_schema=TurnData, temperature=0.95))
+            d = json.loads(res.text)
+            if d["new_world"].strip(): s["world"] = d["new_world"].strip()
+            if d["new_curr"].strip(): s["curr"] = d["new_curr"].strip()
+            if d["new_loc"].strip():
+                s["loc"] = d["new_loc"].strip()
+                s["desc"] = d["new_desc"].strip() or "探索中的新區域"
+            if d["time_pass"] > 0: step_time(s, min(3, d["time_pass"]))
+            s["trust"] = max(0, min(100, s["trust"] + d["t_diff"]))
+            s["hp"] = max(0, min(100, s["hp"] + d["h_diff"]))
+            s["pts"] = max(0, s["pts"] + d["p_diff"])
+            s["mood"], s["thought"] = d["mood"], d["thought"]
+            save_state(ch_id, s)
+            if d["memory"].strip(): add_mem(ch_id, f"[{MONTHS[s['m']]}{s['d']}日] {d['memory'].strip()}")
+            hist.extend([types.Content(role="user", parts=[types.Part.from_text(text=text)]), types.Content(role="model", parts=[types.Part.from_text(text=d["story"])])])
+            while len(hist) > 24: hist.pop(0)
+            await channel.send(content=d["story"], embed=make_embed(s, d["t_diff"], d["h_diff"], d["p_diff"]), view=GameView())
+        except Exception as e:
+            print(f"Error: {e}")
+            await channel.send("昆微微蹙眉，指尖輕敲桌面。「稍微等一下，訊號有些干擾，我們馬上繼續。」")
 
-            random_sparks = [
-                "昆此刻心情不錯，帶著一點狡黠的笑意試探妳的反應。",
-                "周圍環境出現了一個微小的異常細節，被昆敏銳地捕捉到了。",
-                "天氣或周圍光影的變化，讓氣氛多了一絲微妙的默契。",
-                "昆隨口吐槽了眼前的狀況，卻在細節上不動聲色地照顧著妳。"
-            ]
-            spark = random.choice(random_sparks)
+@bot.event
+async def on_ready():
+    print(f"🌌 全自動分頻道跨世界觀機器人已上線：{bot.user}")
+    if mem_ch := bot.get_channel(MEMORY_CHANNEL_ID):
+        loaded = set()
+        async for m in mem_ch.history(limit=300):
+            if m.content.startswith("🧠 CH["):
+                try:
+                    h, f = m.content.split("]:", 1)
+                    channel_memories.setdefault(int(h[6:]), []).append(f)
+                except Exception: pass
+            elif m.content.startswith("🧠 "):
+                channel_memories.setdefault(0, []).append(m.content[2:])
+            elif m.content.startswith("🌌 CH["):
+                try:
+                    h, p = m.content.split("]:", 1)
+                    cid = int(h[6:])
+                    if cid not in loaded:
+                        v = p.split("|")
+                        channel_states[cid] = {"world": v[0], "curr": v[1], "m": int(v[2]), "d": int(v[3]), "t": int(v[4]), "w": v[5], "trust": int(v[6]), "hp": int(v[7]), "pts": int(v[8]), "loc": v[9], "desc": v[10] if len(v) > 10 else "探索區域", "mood": "冷靜觀察中", "thought": "繼續觀察接下來的發展吧。"}
 
-            thread_list = channel_worlds.get(ch_id, [])
-            thread_ctx = "\n".join([f"- {w}" for w in thread_list]) if thread_list else "（無額外補充規則，完全由系統自動生成場景）"
-
-            local_mems = channel_memories.get(ch_id, [])
-            global_mems = channel_memories.get(0, [])
-            combined_mems = (global_mems + local_mems)[-20:]
