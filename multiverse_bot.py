@@ -9,7 +9,6 @@ import asyncio
 from threading import Thread
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
-# --- 1. 雲端保活伺服器 ---
 class KeepAliveHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -22,7 +21,6 @@ def run_web():
 
 Thread(target=run_web, daemon=True).start()
 
-# --- 2. 環境變數與初始化 ---
 DISCORD_TOKEN = os.environ.get("DISCORD_TOKEN")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 NOTE_CHANNEL_ID = int(os.environ.get("NOTE_CHANNEL_ID", "0"))
@@ -33,7 +31,6 @@ intents = discord.Intents.default()
 intents.message_content = True
 bot = discord.Client(intents=intents)
 
-# --- 3. 分頻道獨立存檔與狀態系統 ---
 channel_histories = {}
 channel_worlds = {}
 channel_states = {}
@@ -44,7 +41,6 @@ TIME_SLOTS = ["🌅 清晨", "☀️ 正午", "🌇 黃昏", "🌙 深夜"]
 WEATHERS = ["晴朗無雲", "微風徐徐", "薄霧瀰漫", "細雨綿綿", "星空璀璨", "陰雲密布"]
 
 def get_channel_state(ch_id: int, channel_name: str = "") -> dict:
-    """自動取得或初始化該頻道的專屬世界存檔"""
     if ch_id not in channel_states:
         default_theme = f"《{channel_name}》專屬世界觀" if channel_name else "《神之塔》原作世界觀"
         channel_states[ch_id] = {
@@ -81,7 +77,6 @@ def get_calendar_str(state: dict) -> str:
     t_name = TIME_SLOTS[state["time_idx"]]
     return f"{m_name}{state['day']}日 ｜ {t_name} ｜ {state['weather']}"
 
-# --- 4. AI 結構化輸出模型 ---
 class MultiverseResponse(BaseModel):
     story_text: str = Field(description="高度隨機且符合當前頻道世界觀的劇情描寫與昆的對話（嚴禁括號，第三人稱全知視角，稱呼對方為「妳」，約 160~280 字）")
     updated_world_theme: str = Field(description="若本次觸發了世界觀切換或初次適應頻道主題，填寫該世界觀簡稱（例如：現代都市校園、西幻魔法帝國）；否則留空字串")
@@ -96,7 +91,6 @@ class MultiverseResponse(BaseModel):
     inner_thought: str = Field(description="昆沒說出口的真實內心獨白（30~60 字，嚴禁括號）")
     new_memory: str = Field(description="若發生了值得永久記住的重要事件或關鍵物品，寫成一句簡短紀錄；否則留空字串")
 
-# --- 5. 分頻道持久化存檔與 UI 卡片 ---
 def save_channel_state(ch_id: int, state: dict):
     if ch := bot.get_channel(MEMORY_CHANNEL_ID):
         data_str = (
@@ -137,7 +131,6 @@ def build_hud_embed(state: dict, t_diff=0, h_diff=0, p_diff=0) -> discord.Embed:
     embed.set_footer(text=f"🎭 昆的狀態：{state['mood']} ｜ 本頻道獨立自動存檔中")
     return embed
 
-# --- 6. 核心角色與跨世界觀 Prompt ---
 MULTIVERSE_PROMPT = """
 你現在是《神之塔》中的「昆·阿圭羅·阿尼亞斯」，正在與使用者進行跨世界觀、高自由度的沉浸式冒險養成互動。
 
@@ -154,7 +147,6 @@ MULTIVERSE_PROMPT = """
 5. 絕不跳出角色（OOC），使用繁體中文。
 """
 
-# --- 7. 互動按鈕介面 ---
 class MultiverseView(discord.ui.View):
     def __init__(self, ch_id: int):
         super().__init__(timeout=None)
@@ -208,7 +200,6 @@ class MultiverseView(discord.ui.View):
         prompt = f"（系統指令：請根據本頻道的「{state['world_theme']}」與地點「{state['location']}」，隨機製造一個突發事件、意外遭遇、商店奇遇或戰鬥危機，描寫昆如何冷靜應對並與妳互動！）"
         await run_multiverse_turn(interaction.channel, ch_id, ch_name, prompt)
 
-# --- 8. 核心劇情生成引擎 ---
 async def run_multiverse_turn(channel, ch_id: int, ch_name: str, user_input: str, image_parts=None):
     async with channel.typing():
         try:
@@ -228,3 +219,7 @@ async def run_multiverse_turn(channel, ch_id: int, ch_name: str, user_input: str
 
             thread_list = channel_worlds.get(ch_id, [])
             thread_ctx = "\n".join([f"- {w}" for w in thread_list]) if thread_list else "（無額外補充規則，完全由系統自動生成場景）"
+
+            local_mems = channel_memories.get(ch_id, [])
+            global_mems = channel_memories.get(0, [])
+            combined_mems = (global_mems + local_mems)[-20:]
