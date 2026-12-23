@@ -36,9 +36,7 @@ bot = discord.Client(intents=intents)
 # --- 3. 分頻道獨立存檔與狀態系統 ---
 channel_histories = {}
 channel_worlds = {}
-# 改為字典結構：{ ch_id: { ...該頻道的專屬狀態... } }
 channel_states = {}
-# 改為字典結構：{ ch_id: [ ...該頻道的專屬回憶... ] }
 channel_memories = {}
 
 MONTHS = ["一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"]
@@ -48,7 +46,6 @@ WEATHERS = ["晴朗無雲", "微風徐徐", "薄霧瀰漫", "細雨綿綿", "星
 def get_channel_state(ch_id: int, channel_name: str = "") -> dict:
     """自動取得或初始化該頻道的專屬世界存檔"""
     if ch_id not in channel_states:
-        # 若為新頻道，根據頻道名稱自動給予貼合的預設主題
         default_theme = f"《{channel_name}》專屬世界觀" if channel_name else "《神之塔》原作世界觀"
         channel_states[ch_id] = {
             "world_theme": default_theme,
@@ -102,7 +99,6 @@ class MultiverseResponse(BaseModel):
 # --- 5. 分頻道持久化存檔與 UI 卡片 ---
 def save_channel_state(ch_id: int, state: dict):
     if ch := bot.get_channel(MEMORY_CHANNEL_ID):
-        # 存檔格式加入頻道 ID 標籤，實現自動分類隔離
         data_str = (
             f"🌌 CH[{ch_id}]:{state['world_theme']}|{state['currency']}|"
             f"{state['month_idx']}|{state['day']}|{state['time_idx']}|"
@@ -158,7 +154,7 @@ MULTIVERSE_PROMPT = """
 5. 絕不跳出角色（OOC），使用繁體中文。
 """
 
-# --- 7. 互動按鈕介面（自動綁定當前互動頻道 ID） ---
+# --- 7. 互動按鈕介面 ---
 class MultiverseView(discord.ui.View):
     def __init__(self, ch_id: int):
         super().__init__(timeout=None)
@@ -229,3 +225,6 @@ async def run_multiverse_turn(channel, ch_id: int, ch_name: str, user_input: str
                 "昆隨口吐槽了眼前的狀況，卻在細節上不動聲色地照顧著妳。"
             ]
             spark = random.choice(random_sparks)
+
+            thread_list = channel_worlds.get(ch_id, [])
+            thread_ctx = "\n".join([f"- {w}" for w in thread_list]) if thread_list else "（無額外補充規則，完全由系統自動生成場景）"
